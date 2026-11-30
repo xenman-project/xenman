@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, ChevronRight, Clock, LayoutDashboard, Network, Package, ShieldAlert, ShieldCheck, ShieldHalf } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronRight, Clock, LayoutDashboard, Network, Package, ShieldAlert, ShieldCheck, ShieldHalf } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ApplianceUpdates } from "@/components/appliance-updates";
 import { OsUpdates } from "@/components/os-updates";
@@ -105,6 +105,8 @@ export function ApplianceSettings({ section, onSection }: { section: ApplianceSe
     );
   }
 
+  const critical = attention.some((a) => a.level === "critical");
+
   const badge = (id: ApplianceSection) => {
     if (id === "updates" && pendingUpdates > 0) return String(pendingUpdates);
     if (attention.some((a) => a.section === id)) return "!";
@@ -143,17 +145,24 @@ export function ApplianceSettings({ section, onSection }: { section: ApplianceSe
       <div className="min-w-0 flex-1 space-y-6">
         {section === "overview" && (
           <>
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <AlertTriangle className="h-4 w-4" />
-                  Attention
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                {attention.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">Nothing needs attention.</p>
-                ) : (
+            {attention.length === 0 ? (
+              <p className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-400">
+                <CheckCircle2 className="h-4 w-4" />
+                No action needed
+              </p>
+            ) : (
+              <Card className={critical ? "border-red-500/50 bg-red-500/5" : "border-amber-500/50 bg-amber-500/5"}>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    {critical ? (
+                      <ShieldAlert className="h-4 w-4 text-red-600 dark:text-red-400" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                    )}
+                    Action needed
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
                   <ul className="divide-y">
                     {attention.map((a) => (
                       <li key={a.id} className="flex items-center gap-3 py-2 text-sm">
@@ -176,9 +185,9 @@ export function ApplianceSettings({ section, onSection }: { section: ApplianceSe
                       </li>
                     ))}
                   </ul>
-                )}
-              </CardContent>
-            </Card>
+                </CardContent>
+              </Card>
+            )}
             <ApplianceUpdates part="status" />
           </>
         )}
