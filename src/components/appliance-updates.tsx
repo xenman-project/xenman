@@ -473,18 +473,6 @@ export function ApplianceUpdates({ part = "both" }: { part?: "status" | "updates
                 <Upload className="mr-2 h-4 w-4" />
                 {uploading ? `Uploading ${uploadPercent}%` : "Upload update package"}
               </Button>
-              <p className="text-xs text-muted-foreground">
-                Download the update package (<code>.xenup</code>) from the{" "}
-                <a
-                  href="https://github.com/xenman-project/xenman/releases/latest"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline underline-offset-2 hover:text-foreground"
-                >
-                  latest release
-                </a>
-                .
-              </p>
             </div>
           )}
         </CardContent>
