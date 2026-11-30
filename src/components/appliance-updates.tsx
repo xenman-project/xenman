@@ -474,8 +474,16 @@ export function ApplianceUpdates({ part = "both" }: { part?: "status" | "updates
                 {uploading ? `Uploading ${uploadPercent}%` : "Upload update package"}
               </Button>
               <p className="text-xs text-muted-foreground">
-                Packages are built with <code>appliance/build-update.sh</code> and end in{" "}
-                <code>.xenup</code>.
+                Download the update package (<code>.xenup</code>) from the{" "}
+                <a
+                  href="https://github.com/xenman-project/xenman/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline underline-offset-2 hover:text-foreground"
+                >
+                  latest release
+                </a>
+                .
               </p>
             </div>
           )}
