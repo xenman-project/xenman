@@ -1473,11 +1473,11 @@ export default function SettingsPage() {
 
             {/* Security: rules for every user's session, so admins only. */}
             <TabsContent value="security">
-              <Card>
-                <CardHeader>
+              <Card className="max-w-3xl gap-2 sm:gap-2">
+                <CardHeader className="pb-2">
                   <CardTitle className="text-base">Sign-in</CardTitle>
                 </CardHeader>
-                <CardContent className="divide-y py-0">
+                <CardContent className="space-y-0.5 px-3">
                   <TwoFactorPolicyCard />
                   <InactivitySettings />
                   <SsoSettingsCard />

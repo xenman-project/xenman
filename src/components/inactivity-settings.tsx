@@ -74,7 +74,14 @@ export function InactivitySettings() {
 
   return (
     <>
-      <SettingRow label="Inactivity timeout" value={saved === null ? "" : describe(saved)} onAction={edit} disabled={saved === null} />
+      <SettingRow
+        icon={Timer}
+        label="Inactivity timeout"
+        value={saved === null ? "" : describe(saved)}
+        tone={saved === null ? "text" : saved > 0 ? "on" : "off"}
+        onAction={edit}
+        disabled={saved === null}
+      />
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>

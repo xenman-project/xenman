@@ -408,16 +408,22 @@ export function TwoFactorPolicyCard() {
   const missing =
     without && require !== null && require !== "none" ? without.admins + (require === "all" ? without.others : 0) : 0;
   const summary =
-    require === null ? "" : (
-      <>
-        {options.find((o) => o.value === require)?.label}
-        {missing > 0 && <span className="text-amber-600"> · {missing} not set up yet</span>}
-      </>
-    );
+    require === null ? "" : `${options.find((o) => o.value === require)?.label}${missing > 0 ? ` · ${missing} not set up` : ""}`;
+  const tone = require === null ? "text" : require === "none" ? "off" : missing > 0 ? "warn" : "on";
 
   return (
     <>
-      <SettingRow label="Two-factor sign-in" value={summary} onAction={() => { setError(null); setOpen(true); }} disabled={require === null} />
+      <SettingRow
+        icon={ShieldCheck}
+        label="Two-factor sign-in"
+        value={summary}
+        tone={tone}
+        onAction={() => {
+          setError(null);
+          setOpen(true);
+        }}
+        disabled={require === null}
+      />
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>

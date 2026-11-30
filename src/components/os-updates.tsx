@@ -6,6 +6,7 @@ import { formatDateTime, type DateFormat } from "@/lib/date-format";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
+  Bell,
   CalendarClock,
   CheckCircle2,
   ChevronDown,
@@ -36,6 +37,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { InstallLog } from "@/components/os-install-log";
+import { SettingRow } from "@/components/setting-row";
 import { RestartOverlay } from "@/components/restart-overlay";
 import {
   AlertDialog,
@@ -367,15 +369,6 @@ export function OsUpdates() {
       <dd className="min-w-0">{value}</dd>
     </div>
   );
-  const settingRow = (label: string, value: string, onChange: () => void) => (
-    <div className="flex items-center gap-3 py-2">
-      <span className="w-24 shrink-0 text-muted-foreground">{label}</span>
-      <span className="min-w-0 flex-1">{value}</span>
-      <Button size="sm" variant="outline" onClick={onChange} disabled={busy}>
-        Change
-      </Button>
-    </div>
-  );
   const errorBox = error && (
     <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
       <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
@@ -549,10 +542,19 @@ export function OsUpdates() {
           {/* ── settings ───────────────────────────────────────────────── */}
           <section>
             <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Settings</h3>
-            <div className="divide-y">
-              {settingRow("Schedule", scheduleText, startEditing)}
-              {settingRow("Proxy", proxyText, editProxy)}
-              {reminders && settingRow("Reminders", remindersText, () => setRemindersOpen(true))}
+            <div className="-mx-3 space-y-0.5">
+              <SettingRow icon={CalendarClock} label="Schedule" value={scheduleText} onAction={startEditing} disabled={busy} />
+              <SettingRow icon={Globe} label="Proxy" value={proxyText} onAction={editProxy} disabled={busy} />
+              {reminders && (
+                <SettingRow
+                  icon={Bell}
+                  label="Reminders"
+                  value={remindersText}
+                  tone={reminders.settings.enabled ? "on" : "off"}
+                  onAction={() => setRemindersOpen(true)}
+                  disabled={busy}
+                />
+              )}
             </div>
           </section>
         </CardContent>

@@ -106,11 +106,11 @@ export function SsoSettingsCard() {
 
   // Shown as it will be once saved.
   const redirectUri = form.address ? `${form.address.trim().replace(/\/+$/, "")}/api/auth/sso/callback` : "";
-  const summary = !view ? "" : !view.enabled ? "Off" : `On${view.localAdminsOnly ? " · password sign-in for administrators only" : ""}`;
+  const summary = !view ? "" : !view.enabled ? "Off" : view.localAdminsOnly ? "On · passwords for administrators only" : "On";
 
   return (
     <>
-      <SettingRow label="Microsoft Entra ID" value={summary} action="Configure" onAction={edit} disabled={!view} />
+      <SettingRow icon={KeyRound} label="Microsoft Entra ID" value={summary} tone={!view ? "text" : view.enabled ? "on" : "off"} onAction={edit} disabled={!view} />
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-2xl">
