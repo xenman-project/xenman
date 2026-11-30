@@ -152,9 +152,9 @@ export function AccessSettings() {
           Access
         </CardTitle>
         <CardDescription>
-          Let the web interface answer only the NetScaler — its SNIP addresses, both nodes of an HA pair — and, if you
-          want, an admin network. Everything else is dropped. The VM console stays open; at the console, menu item
-          &quot;Access&quot; switches this off again.
+          Restrict the web interface to trusted addresses, such as the NetScaler SNIP addresses (both nodes of an HA
+          pair) and an admin network. All other connections are blocked. The VM console remains available, and its
+          menu item &quot;Access&quot; removes the restriction.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 text-sm">
@@ -190,8 +190,8 @@ export function AccessSettings() {
           <p className={`flex items-start gap-2 text-xs ${clientAllowed ? "text-muted-foreground" : "text-amber-600"}`}>
             {!clientAllowed && <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
             {clientAllowed
-              ? `This browser reaches XenMan from ${client}, which these rules allow.`
-              : `This browser reaches XenMan from ${client}, which these rules do not allow — if that is not the NetScaler, it loses the connection and the change is undone after ${CONFIRM_SECONDS / 60} minutes.`}
+              ? `This browser connects from ${client}, which is allowed.`
+              : `This browser connects from ${client}, which is not allowed. Unless this is the NetScaler, the connection is lost and the change is reverted after ${CONFIRM_SECONDS / 60} minutes.`}
           </p>
         )}
         {bad && <p className="text-xs text-destructive">{bad} is not an IP address or network.</p>}
