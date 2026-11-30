@@ -4,6 +4,13 @@ All notable changes to XenMan. Each release on GitHub takes its notes from the
 section of its version here; a release candidate (`v1.2.3-rc.1`) from the
 section of the version it leads to.
 
+## [1.1.0] - Unreleased
+
+### Changed
+- **Appliance settings** – organized in sections: Overview, Updates, Network, Access, Date & Time and Certificate. The Overview shows what needs action.
+- **Security Updates** – status first, with schedule, proxy and reminders as compact rows.
+- **Security settings** – two-factor sign-in, inactivity timeout and Microsoft Entra ID as compact rows with dialogs.
+
 ## [1.0.5] - 2026-11-27
 
 ### Highlights
