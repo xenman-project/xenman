@@ -1476,7 +1476,6 @@ export default function SettingsPage() {
               <Card>
                 <CardHeader>
                   <CardTitle className="text-base">Sign-in</CardTitle>
-                  <CardDescription>How users sign in to XenMan and how long their sessions last.</CardDescription>
                 </CardHeader>
                 <CardContent className="divide-y py-0">
                   <TwoFactorPolicyCard />
