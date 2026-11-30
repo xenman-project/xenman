@@ -3,11 +3,13 @@
 import { useDates } from "@/context/date-format-context";
 import { formatDateTime, type DateFormat } from "@/lib/date-format";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Globe,
   Power,
   RefreshCw,
@@ -22,7 +24,14 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -126,7 +135,7 @@ function describe(policy: {
   time: string;
   timezone: string;
 }): string {
-  if (policy.mode === "manual") return "Manual — updates install only when you start them";
+  if (policy.mode === "manual") return "Manual, updates are installed only on request";
   const days = policy.days.length === 7 ? "Every day" : `Every ${policy.days.join(", ")}`;
   return `${days} at ${policy.time} (${policy.timezone})`;
 }
@@ -171,6 +180,8 @@ export function OsUpdates() {
   const [reminders, setReminders] = useState<Reminders | null>(null);
   const [proxyDraft, setProxyDraft] = useState<ProxyDraft | null>(null);
   const [showLog, setShowLog] = useState(false);
+  const [showPackages, setShowPackages] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -326,18 +337,73 @@ export function OsUpdates() {
       d ? { ...d, days: d.days.includes(day) ? d.days.filter((x) => x !== day) : [...d.days, day] } : d,
     );
 
+  const pendingCount = pending?.length ?? 0;
+  const schedule = policy ?? DEFAULT_POLICY;
+  const lastRunText = data.status?.lastRun
+    ? `${when(data.status.lastRun, dateFmt)} · ${
+        data.status.outcome === "installed"
+          ? `${data.status.packages?.length ?? 0} package${(data.status.packages?.length ?? 0) === 1 ? "" : "s"} installed`
+          : data.status.outcome === "failed"
+            ? "failed"
+            : "nothing to install"
+      }`
+    : "Not run yet";
+  const scheduleText =
+    describe(schedule) +
+    (schedule.mode === "window" ? (schedule.rebootInWindow ? " · restarts automatically" : " · no automatic restart") : "") +
+    (policy ? "" : " (default)");
+  const proxyText = data.proxy
+    ? `${data.proxy.host}:${data.proxy.port}${data.proxy.username ? ` as ${data.proxy.username}` : ""}`
+    : "Direct connection";
+  const remindersText = !reminders
+    ? "Not available"
+    : !reminders.settings.enabled
+      ? "Off"
+      : `On${reminders.settings.emailAdmins ? " · email to administrators" : ""}`;
+
+  const fact = (label: string, value: ReactNode) => (
+    <div className="flex gap-3">
+      <dt className="w-24 shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0">{value}</dd>
+    </div>
+  );
+  const settingRow = (label: string, value: string, onChange: () => void) => (
+    <div className="flex items-center gap-3 py-2">
+      <span className="w-24 shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 flex-1">{value}</span>
+      <Button size="sm" variant="outline" onClick={onChange} disabled={busy}>
+        Change
+      </Button>
+    </div>
+  );
+  const errorBox = error && (
+    <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
+      <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+      <p>{error}</p>
+    </div>
+  );
+
   return (
     <>
       <Card>
         <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4" />
-            Security Updates
-          </CardTitle>
-          <CardDescription>
-            Debian security updates for the appliance itself. Your hosts and their VMs are
-            not affected.
-          </CardDescription>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1.5">
+              <CardTitle className="text-base flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4" />
+                Security Updates
+              </CardTitle>
+              <CardDescription>Debian security updates for the appliance. Hosts and VMs are not affected.</CardDescription>
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" onClick={() => submit("/api/os-update/check")} disabled={busy}>
+                <RefreshCw className="mr-2 h-4 w-4" /> Check now
+              </Button>
+              <Button size="sm" onClick={() => setConfirm("install")} disabled={busy || pendingCount === 0}>
+                Install now
+              </Button>
+            </div>
+          </div>
         </CardHeader>
         <CardContent className="space-y-5 text-sm">
           {(restarting || unreachable) && (
@@ -345,387 +411,119 @@ export function OsUpdates() {
               <RefreshCw className="h-4 w-4 animate-spin" />
               <span>
                 {restarting
-                  ? "The appliance is restarting — this page reconnects on its own"
-                  : "The appliance is not answering — retrying"}
+                  ? "The appliance is restarting. This page reconnects automatically."
+                  : "The appliance is not responding. Retrying."}
               </span>
             </div>
           )}
 
-          {/* ── schedule ───────────────────────────────────────────────── */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h3 className="font-medium flex items-center gap-2">
-                <CalendarClock className="h-4 w-4" /> Schedule
-              </h3>
-              {!editing && (
-                <Button size="sm" variant="outline" onClick={startEditing} disabled={busy}>
-                  Change
-                </Button>
+          {/* ── status ─────────────────────────────────────────────────── */}
+          <div className="grid gap-4 rounded-md border p-4 md:grid-cols-[minmax(0,14rem)_1fr]">
+            <div className="space-y-2">
+              {pending === null ? (
+                <p className="flex items-center gap-2 font-medium text-muted-foreground">
+                  <AlertTriangle className="h-4 w-4" /> Status unknown
+                </p>
+              ) : pendingCount === 0 ? (
+                <p className="flex items-center gap-2 font-medium text-green-700 dark:text-green-400">
+                  <CheckCircle2 className="h-4 w-4" /> No updates pending
+                </p>
+              ) : (
+                <p className="flex items-center gap-2 font-medium text-amber-700 dark:text-amber-400">
+                  <AlertTriangle className="h-4 w-4" /> {pendingCount} update{pendingCount === 1 ? "" : "s"} pending
+                </p>
+              )}
+              {pendingCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowPackages((v) => !v)}
+                  className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {showPackages ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                  {showPackages ? "Hide packages" : `Show packages (${pendingCount})`}
+                </button>
               )}
             </div>
-            {!policy && !editing && (
-              <p className="text-muted-foreground">
-                No schedule saved yet, so the default applies: {describe(DEFAULT_POLICY)}.
-              </p>
-            )}
-            {policy && !editing && (
-              <div className="space-y-1">
-                <p>{describe(policy)}</p>
-                {policy.mode === "window" && (
-                  <p className="text-muted-foreground">
-                    {policy.rebootInWindow
-                      ? "Restarts automatically after an update that requires it."
-                      : "Does not restart automatically — you restart it when an update requires it."}
-                    {data.nextRun && ` Next window: ${inZone(data.nextRun, policy.timezone, dateFmt)}.`}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {editing && draft && (
-              <div className="rounded-md border p-3 space-y-4">
-                <div className="flex gap-2">
-                  <Button
-                    size="sm"
-                    variant={draft.mode === "window" ? "default" : "outline"}
-                    onClick={() => setDraft({ ...draft, mode: "window" })}
-                  >
-                    Maintenance window
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant={draft.mode === "manual" ? "default" : "outline"}
-                    onClick={() => setDraft({ ...draft, mode: "manual" })}
-                  >
-                    Manual
-                  </Button>
-                </div>
-
-                {draft.mode === "manual" ? (
-                  <p className="text-muted-foreground">
-                    Nothing installs on its own. Use “Install now” below when your change
-                    process allows it.
-                  </p>
-                ) : (
-                  <>
-                    <div className="space-y-2">
-                      <Label>Days</Label>
-                      <div className="flex flex-wrap gap-1">
-                        {WEEKDAYS.map((day) => (
-                          <Button
-                            key={day}
-                            size="sm"
-                            variant={draft.days.includes(day) ? "default" : "outline"}
-                            onClick={() => toggleDay(day)}
-                          >
-                            {day}
-                          </Button>
-                        ))}
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => setDraft({ ...draft, days: [...WEEKDAYS] })}
-                        >
-                          Every day
-                        </Button>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-4">
-                      <div className="space-y-1">
-                        <Label htmlFor="os-window-time">Time</Label>
-                        <Input
-                          id="os-window-time"
-                          type="time"
-                          className="w-32"
-                          value={draft.time}
-                          onChange={(e) => setDraft({ ...draft, time: e.target.value })}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="os-window-tz">Time zone</Label>
-                        <select
-                          id="os-window-tz"
-                          className="h-9 rounded-md border bg-transparent px-2 text-sm"
-                          value={draft.timezone}
-                          onChange={(e) => setDraft({ ...draft, timezone: e.target.value })}
-                        >
-                          {[draft.timezone, ...timezones.filter((t) => t !== draft.timezone)].map(
-                            (tz) => (
-                              <option key={tz} value={tz}>
-                                {tz}
-                              </option>
-                            ),
-                          )}
-                        </select>
-                      </div>
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          id="os-window-reboot"
-                          checked={draft.rebootInWindow}
-                          onCheckedChange={(v) => setDraft({ ...draft, rebootInWindow: v })}
-                        />
-                        <Label htmlFor="os-window-reboot">Restart automatically if required</Label>
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        Some updates, such as a new kernel, only take effect after a restart.
-                        When this is on, the appliance restarts itself right after installing
-                        them, still within the time set above. When it is off, the update waits
-                        on disk until you restart the appliance yourself. Your hosts and their
-                        VMs keep running either way.
-                      </p>
-                    </div>
-                  </>
-                )}
-
-                <div className="flex gap-2">
-                  <Button size="sm" onClick={save} disabled={busy}>
-                    Save
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => setEditing(false)}>
-                    Cancel
-                  </Button>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* ── pending ────────────────────────────────────────────────── */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h3 className="font-medium">Pending</h3>
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => submit("/api/os-update/check")}
-                  disabled={busy}
-                >
-                  <RefreshCw className="mr-2 h-4 w-4" /> Check now
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setConfirm("install")}
-                  disabled={busy || !pending || pending.length === 0}
-                >
-                  Install now
-                </Button>
-              </div>
-            </div>
-            {pending === null && (
-              <p className="text-muted-foreground">Could not be determined.</p>
-            )}
-            {pending && pending.length === 0 && (
-              <p className="flex items-center gap-1">
-                <CheckCircle2 className="h-3.5 w-3.5 text-green-600" /> No security updates pending
-              </p>
-            )}
-            {pending && pending.length > 0 && (
-              <ul className="rounded-md border divide-y">
+            <dl className="space-y-1">
+              {fact(
+                schedule.mode === "window" ? "Next window" : "Installation",
+                schedule.mode === "window"
+                  ? data.nextRun
+                    ? inZone(data.nextRun, schedule.timezone, dateFmt)
+                    : "Not scheduled"
+                  : "Manual",
+              )}
+              {fact(
+                "Last run",
+                <span className={data.status?.outcome === "failed" ? "text-destructive" : undefined}>
+                  {lastRunText}
+                  {data.installLog && !installResult && (
+                    <button
+                      type="button"
+                      onClick={() => setShowLog((v) => !v)}
+                      className="ml-2 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                    >
+                      {showLog ? "Hide log" : "Show log"}
+                    </button>
+                  )}
+                </span>,
+              )}
+              {fact(
+                "Last check",
+                <>
+                  {data.listsUpdatedAt ? when(data.listsUpdatedAt, dateFmt) : "Not checked yet"}
+                  <span className="text-muted-foreground"> · checked daily</span>
+                </>,
+              )}
+              {data.status?.deferred && fact("Deferred", data.status.deferred)}
+            </dl>
+            {showPackages && pending && pending.length > 0 && (
+              <ul className="divide-y rounded-md border md:col-span-2">
                 {pending.map((p) => (
                   <li key={p.name} className="flex justify-between gap-4 px-3 py-1.5 text-xs">
                     <span className="font-mono">{p.name}</span>
-                    <span className="font-mono text-muted-foreground">
-                      {p.from ? `${p.from} → ${p.to}` : `${p.to} (new)`}
-                    </span>
+                    <span className="font-mono text-muted-foreground">{p.from ? `${p.from} → ${p.to}` : `${p.to} (new)`}</span>
                   </li>
                 ))}
               </ul>
             )}
-            <p className="text-xs text-muted-foreground">
-              {data.listsUpdatedAt
-                ? `Last checked ${when(data.listsUpdatedAt, dateFmt)}`
-                : "Not checked yet"}
-              {" "}— the appliance also checks once a day on its own.
-            </p>
-          </section>
-
-          {/* ── proxy ──────────────────────────────────────────────────── */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h3 className="font-medium flex items-center gap-2">
-                <Globe className="h-4 w-4" /> Proxy
-              </h3>
-              {!proxyDraft && (
-                <Button size="sm" variant="outline" onClick={editProxy} disabled={busy}>
-                  Change
-                </Button>
-              )}
-            </div>
-            {!proxyDraft && (
-              <p>
-                {data.proxy
-                  ? `Via ${data.proxy.host}:${data.proxy.port}${
-                      data.proxy.username ? ` as ${data.proxy.username}` : ""
-                    }`
-                  : "Direct connection"}
-              </p>
-            )}
-            {proxyDraft && (
-              <div className="rounded-md border p-3 space-y-4">
-                <p className="text-xs text-muted-foreground">
-                  Used only to download Debian updates. Connections to your hosts do not go
-                  through it. After saving, the appliance checks the connection right away.
-                </p>
-                <div className="flex flex-wrap gap-4">
-                  <div className="space-y-1 flex-1 min-w-48">
-                    <Label htmlFor="os-proxy-host">Host</Label>
-                    <Input
-                      id="os-proxy-host"
-                      placeholder="proxy.example.com"
-                      value={proxyDraft.host}
-                      onChange={(e) => setProxyDraft({ ...proxyDraft, host: e.target.value })}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="os-proxy-port">Port</Label>
-                    <Input
-                      id="os-proxy-port"
-                      inputMode="numeric"
-                      className="w-24"
-                      value={proxyDraft.port}
-                      onChange={(e) => setProxyDraft({ ...proxyDraft, port: e.target.value })}
-                    />
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-4">
-                  <div className="space-y-1 flex-1 min-w-40">
-                    <Label htmlFor="os-proxy-user">Login (optional)</Label>
-                    <Input
-                      id="os-proxy-user"
-                      autoComplete="off"
-                      value={proxyDraft.username}
-                      onChange={(e) => setProxyDraft({ ...proxyDraft, username: e.target.value })}
-                    />
-                  </div>
-                  <div className="space-y-1 flex-1 min-w-40">
-                    <Label htmlFor="os-proxy-password">Password (optional)</Label>
-                    <Input
-                      id="os-proxy-password"
-                      type="password"
-                      autoComplete="new-password"
-                      placeholder={
-                        data.proxy?.hasPassword && proxyDraft.username === data.proxy.username
-                          ? "unchanged"
-                          : ""
-                      }
-                      disabled={!proxyDraft.username}
-                      value={proxyDraft.password}
-                      onChange={(e) => setProxyDraft({ ...proxyDraft, password: e.target.value })}
-                    />
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" onClick={() => saveProxy()} disabled={busy || !proxyDraft.host.trim()}>
-                    Save
-                  </Button>
-                  {data.proxy && (
-                    <Button size="sm" variant="outline" onClick={() => saveProxy(true)} disabled={busy}>
-                      Remove proxy
-                    </Button>
-                  )}
-                  <Button size="sm" variant="outline" onClick={() => setProxyDraft(null)}>
-                    Cancel
-                  </Button>
-                </div>
+            {showLog && !installResult && (
+              <div className="md:col-span-2">
+                <InstallLog live={false} />
               </div>
             )}
-          </section>
-
-          {/* ── reminders ──────────────────────────────────────────────── */}
-          {reminders && (
-            <section className="space-y-2">
-              <h3 className="font-medium">Reminders</h3>
-              <div className="flex items-center gap-2">
-                <Switch
-                  id="os-remind"
-                  checked={reminders.settings.enabled}
-                  onCheckedChange={(enabled) => saveReminders({ enabled })}
-                />
-                <Label htmlFor="os-remind">Show reminders for overdue security updates</Label>
-              </div>
-              <p className="text-muted-foreground">
-                {reminders.settings.enabled ? "After" : "When on: after"}{" "}
-                {reminders.thresholds.warnDays} days a notice appears on every page for admins;
-                after {reminders.thresholds.criticalDays} days it turns red and can no longer be
-                dismissed.
-              </p>
-              {reminders.settings.enabled && (
-                <>
-                  {reminders.alert.level !== "none" && reminders.alert.message && (
-                    <p
-                      className={
-                        reminders.alert.level === "critical"
-                          ? "text-red-600 dark:text-red-400"
-                          : "text-amber-700 dark:text-amber-400"
-                      }
-                    >
-                      {reminders.alert.message}.
-                    </p>
-                  )}
-                  <div className="flex items-center gap-2">
-                    <Switch
-                      id="os-remind-email"
-                      checked={reminders.settings.emailAdmins}
-                      onCheckedChange={(emailAdmins) => saveReminders({ emailAdmins })}
-                    />
-                    <Label htmlFor="os-remind-email">Send email notifications to administrators</Label>
-                  </div>
-                  {reminders.settings.emailAdmins && (
-                    <p className="text-xs text-muted-foreground">
-                      A notification is sent when the notice appears and when it turns red, then
-                      weekly while it remains red.
-                      {!reminders.mail.smtpConfigured &&
-                        " No mail server is configured yet — set one up under Mail Server (SMTP) to enable delivery."}
-                      {reminders.mail.smtpConfigured &&
-                        reminders.mail.adminsWithEmail === 0 &&
-                        " No administrator has an email address, so no notification can be delivered."}
-                      {reminders.mail.smtpConfigured &&
-                        reminders.mail.adminsWithEmail > 0 &&
-                        ` Recipients: ${reminders.mail.adminsWithEmail} administrator${reminders.mail.adminsWithEmail === 1 ? "" : "s"} with an email address.`}
-                    </p>
-                  )}
-                </>
-              )}
-            </section>
-          )}
+          </div>
 
           {/* ── restart ────────────────────────────────────────────────── */}
           {data.reboot?.required && !restarting && (
-            <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-              <div className="flex-1 space-y-2">
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <div className="min-w-0 flex-1">
                 <p className="font-medium">Restart required</p>
                 <p className="text-muted-foreground">
-                  Installed updates are on disk, but the running
                   {data.reboot.packages.length > 0
-                    ? ` ${data.reboot.packages.join(", ")} `
-                    : " kernel or libraries "}
-                  are not yet the patched ones.
+                    ? `Installed updates for ${data.reboot.packages.join(", ")} take effect after a restart.`
+                    : "Installed updates for the kernel or libraries take effect after a restart."}
                 </p>
-                <Button size="sm" variant="outline" onClick={() => setConfirm("reboot")} disabled={busy}>
-                  <Power className="mr-2 h-4 w-4" /> Restart now
-                </Button>
               </div>
+              <Button size="sm" variant="outline" onClick={() => setConfirm("reboot")} disabled={busy}>
+                <Power className="mr-2 h-4 w-4" /> Restart now
+              </Button>
             </div>
           )}
 
           {/* ── what happened ──────────────────────────────────────────── */}
           {data.requestPending && !result && !stale && (
             <p className="flex items-center gap-2 text-muted-foreground">
-              <RefreshCw className="h-4 w-4 animate-spin" /> A request is being carried out…
+              <RefreshCw className="h-4 w-4 animate-spin" /> Processing the request
             </p>
           )}
           {stale && (
             <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
               <p>
-                The appliance has not picked up this request after a minute. The service
-                that carries it out may not be running — on the console,{" "}
-                <code>systemctl enable --now xenman-os-request.path</code> starts it, and the
-                waiting request is then carried out.
+                The appliance has not picked up the request within a minute. Its service may not be running. To start
+                it, run <code>systemctl enable --now xenman-os-request.path</code> on the console.
               </p>
             </div>
           )}
@@ -733,9 +531,7 @@ export function OsUpdates() {
           {result && (
             <div
               className={`flex items-start gap-2 rounded-md border p-3 ${
-                result.state === "failed"
-                  ? "border-destructive/40 bg-destructive/10"
-                  : "border-green-600/40 bg-green-600/10"
+                result.state === "failed" ? "border-destructive/40 bg-destructive/10" : "border-green-600/40 bg-green-600/10"
               }`}
             >
               {result.state === "running" ? (
@@ -748,49 +544,213 @@ export function OsUpdates() {
               <p>{result.message}</p>
             </div>
           )}
-          {error && (
-            <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3">
-              <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-              <p>{error}</p>
-            </div>
-          )}
+          {!editing && !proxyDraft && !remindersOpen && errorBox}
 
-          {data.status && (
-            <section className="space-y-1 text-muted-foreground">
-              <h3 className="font-medium text-foreground">Last run</h3>
-              {data.status.lastRun && (
-                <p>
-                  {when(data.status.lastRun, dateFmt)} —{" "}
-                  {data.status.outcome === "installed" ? (
-                    <>installed {data.status.packages?.length ?? 0} package(s)</>
-                  ) : data.status.outcome === "failed" ? (
-                    <Badge variant="destructive">failed</Badge>
-                  ) : (
-                    "nothing to install"
-                  )}
-                </p>
-              )}
-              {data.status.deferred && (
-                <p>
-                  Last check {when(data.status.lastCheck, dateFmt)}: {data.status.deferred}
-                </p>
-              )}
-              {data.installLog && !installResult && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setShowLog((v) => !v)}
-                    className="text-xs underline underline-offset-2 hover:text-foreground"
-                  >
-                    {showLog ? "Hide log" : "Show log"}
-                  </button>
-                  {showLog && <InstallLog live={false} />}
-                </>
-              )}
-            </section>
-          )}
+          {/* ── settings ───────────────────────────────────────────────── */}
+          <section>
+            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Settings</h3>
+            <div className="divide-y">
+              {settingRow("Schedule", scheduleText, startEditing)}
+              {settingRow("Proxy", proxyText, editProxy)}
+              {reminders && settingRow("Reminders", remindersText, () => setRemindersOpen(true))}
+            </div>
+          </section>
         </CardContent>
       </Card>
+
+      {/* ── schedule dialog ─────────────────────────────────────────── */}
+      <Dialog open={editing && draft !== null} onOpenChange={(open) => !open && setEditing(false)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <CalendarClock className="h-4 w-4" /> Update Schedule
+            </DialogTitle>
+            <DialogDescription>When security updates are installed.</DialogDescription>
+          </DialogHeader>
+          {draft && (
+            <div className="space-y-4 text-sm">
+              <div className="flex gap-2">
+                <Button size="sm" variant={draft.mode === "window" ? "default" : "outline"} onClick={() => setDraft({ ...draft, mode: "window" })}>
+                  Maintenance window
+                </Button>
+                <Button size="sm" variant={draft.mode === "manual" ? "default" : "outline"} onClick={() => setDraft({ ...draft, mode: "manual" })}>
+                  Manual
+                </Button>
+              </div>
+              {draft.mode === "manual" ? (
+                <p className="text-muted-foreground">Updates are installed only when you select Install now.</p>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    <Label>Days</Label>
+                    <div className="flex flex-wrap gap-1">
+                      {WEEKDAYS.map((day) => (
+                        <Button key={day} size="sm" variant={draft.days.includes(day) ? "default" : "outline"} onClick={() => toggleDay(day)}>
+                          {day}
+                        </Button>
+                      ))}
+                      <Button size="sm" variant="ghost" onClick={() => setDraft({ ...draft, days: [...WEEKDAYS] })}>
+                        Every day
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-4">
+                    <div className="space-y-1">
+                      <Label htmlFor="os-window-time">Time</Label>
+                      <Input id="os-window-time" type="time" className="w-32" value={draft.time} onChange={(e) => setDraft({ ...draft, time: e.target.value })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="os-window-tz">Time zone</Label>
+                      <select
+                        id="os-window-tz"
+                        className="h-9 rounded-md border bg-transparent px-2 text-sm"
+                        value={draft.timezone}
+                        onChange={(e) => setDraft({ ...draft, timezone: e.target.value })}
+                      >
+                        {[draft.timezone, ...timezones.filter((t) => t !== draft.timezone)].map((tz) => (
+                          <option key={tz} value={tz}>
+                            {tz}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <Switch id="os-window-reboot" checked={draft.rebootInWindow} onCheckedChange={(v) => setDraft({ ...draft, rebootInWindow: v })} />
+                      <Label htmlFor="os-window-reboot">Restart automatically if required</Label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Some updates, such as a new kernel, take effect only after a restart. When this is on, the appliance
+                      restarts within the window. When it is off, you restart it yourself. Hosts and VMs are not affected.
+                    </p>
+                  </div>
+                </>
+              )}
+              {errorBox}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+            <Button onClick={save} disabled={busy}>
+              Save
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── proxy dialog ────────────────────────────────────────────── */}
+      <Dialog open={proxyDraft !== null} onOpenChange={(open) => !open && setProxyDraft(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Globe className="h-4 w-4" /> Proxy Server
+            </DialogTitle>
+            <DialogDescription>Used only to download Debian updates. The connection is tested after saving.</DialogDescription>
+          </DialogHeader>
+          {proxyDraft && (
+            <div className="space-y-4 text-sm">
+              <div className="flex flex-wrap gap-4">
+                <div className="min-w-48 flex-1 space-y-1">
+                  <Label htmlFor="os-proxy-host">Host</Label>
+                  <Input id="os-proxy-host" placeholder="proxy.example.com" value={proxyDraft.host} onChange={(e) => setProxyDraft({ ...proxyDraft, host: e.target.value })} />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="os-proxy-port">Port</Label>
+                  <Input id="os-proxy-port" inputMode="numeric" className="w-24" value={proxyDraft.port} onChange={(e) => setProxyDraft({ ...proxyDraft, port: e.target.value })} />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-4">
+                <div className="min-w-40 flex-1 space-y-1">
+                  <Label htmlFor="os-proxy-user">Login (optional)</Label>
+                  <Input id="os-proxy-user" autoComplete="off" value={proxyDraft.username} onChange={(e) => setProxyDraft({ ...proxyDraft, username: e.target.value })} />
+                </div>
+                <div className="min-w-40 flex-1 space-y-1">
+                  <Label htmlFor="os-proxy-password">Password (optional)</Label>
+                  <Input
+                    id="os-proxy-password"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder={data.proxy?.hasPassword && proxyDraft.username === data.proxy.username ? "unchanged" : ""}
+                    disabled={!proxyDraft.username}
+                    value={proxyDraft.password}
+                    onChange={(e) => setProxyDraft({ ...proxyDraft, password: e.target.value })}
+                  />
+                </div>
+              </div>
+              {errorBox}
+            </div>
+          )}
+          <DialogFooter>
+            {data.proxy && (
+              <Button variant="outline" className="sm:mr-auto" onClick={() => saveProxy(true)} disabled={busy}>
+                Remove proxy
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => setProxyDraft(null)}>
+              Cancel
+            </Button>
+            <Button onClick={() => saveProxy()} disabled={busy || !proxyDraft?.host.trim()}>
+              Save
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── reminders dialog ────────────────────────────────────────── */}
+      <Dialog open={remindersOpen && reminders !== null} onOpenChange={setRemindersOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reminders</DialogTitle>
+            <DialogDescription>Notices for administrators when security updates are overdue.</DialogDescription>
+          </DialogHeader>
+          {reminders && (
+            <div className="space-y-4 text-sm">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Switch id="os-remind" checked={reminders.settings.enabled} onCheckedChange={(enabled) => saveReminders({ enabled })} />
+                  <Label htmlFor="os-remind">Show reminders for overdue updates</Label>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  After {reminders.thresholds.warnDays} days, administrators see a notice on every page. After{" "}
+                  {reminders.thresholds.criticalDays} days, it turns red and cannot be dismissed.
+                </p>
+              </div>
+              {reminders.settings.enabled && (
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Switch id="os-remind-email" checked={reminders.settings.emailAdmins} onCheckedChange={(emailAdmins) => saveReminders({ emailAdmins })} />
+                    <Label htmlFor="os-remind-email">Email administrators</Label>
+                  </div>
+                  {reminders.settings.emailAdmins && (
+                    <p className="text-xs text-muted-foreground">
+                      Sent when the notice appears and when it turns red, then weekly.
+                      {!reminders.mail.smtpConfigured && " No mail server is configured. Set one up under Settings > Mail & Logging."}
+                      {reminders.mail.smtpConfigured && reminders.mail.adminsWithEmail === 0 && " No administrator has an email address."}
+                      {reminders.mail.smtpConfigured &&
+                        reminders.mail.adminsWithEmail > 0 &&
+                        ` Recipients: ${reminders.mail.adminsWithEmail} administrator${reminders.mail.adminsWithEmail === 1 ? "" : "s"}.`}
+                    </p>
+                  )}
+                </div>
+              )}
+              {reminders.settings.enabled && reminders.alert.level !== "none" && reminders.alert.message && (
+                <p className={reminders.alert.level === "critical" ? "text-red-600 dark:text-red-400" : "text-amber-700 dark:text-amber-400"}>
+                  {reminders.alert.message}.
+                </p>
+              )}
+              {errorBox}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRemindersOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {restartFrom && (
         <RestartOverlay
@@ -811,8 +771,8 @@ export function OsUpdates() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {confirm === "reboot"
-                ? "XenMan is unreachable for about a minute. Your hosts and their running VMs are not affected — only this management appliance restarts."
-                : `This installs ${pending?.length ?? 0} package(s) now, outside the maintenance window. It is recorded in the audit log.`}
+                ? "XenMan is unavailable for about a minute. Hosts and VMs are not affected."
+                : `This installs ${pending?.length ?? 0} package(s) now, outside the maintenance window. The action is recorded in the audit log.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

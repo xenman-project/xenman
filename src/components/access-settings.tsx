@@ -153,8 +153,7 @@ export function AccessSettings() {
         </CardTitle>
         <CardDescription>
           Restrict the web interface to trusted addresses, such as the NetScaler SNIP addresses (both nodes of an HA
-          pair) and an admin network. All other connections are blocked. The VM console remains available, and its
-          menu item &quot;Access&quot; removes the restriction.
+          pair) and an admin network. All other connections are blocked.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 text-sm">
