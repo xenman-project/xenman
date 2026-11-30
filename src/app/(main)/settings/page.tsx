@@ -41,14 +41,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ApplianceUpdates } from "@/components/appliance-updates";
+import { ApplianceSettings, isApplianceSection, type ApplianceSection } from "@/components/appliance-settings";
 import { SyslogSettings } from "@/components/syslog-settings";
-import { OsUpdates } from "@/components/os-updates";
-import { TimeSettings } from "@/components/time-settings";
-import { DateFormatSettings } from "@/components/date-format-settings";
-import { NetworkSettings } from "@/components/network-settings";
-import { AccessSettings } from "@/components/access-settings";
-import { TlsCertificate } from "@/components/tls-certificate";
 import { InactivitySettings } from "@/components/inactivity-settings";
 import { TotpSettingsCard, TwoFactorPolicyCard } from "@/components/totp-settings";
 import { SsoSettingsCard } from "@/components/sso-settings";
@@ -174,9 +168,11 @@ export default function SettingsPage() {
   const [smtpTestError, setSmtpTestError] = useState("");
   const [smtpTestSuccess, setSmtpTestSuccess] = useState(false);
   const [tab, setTab] = useState("account");
+  const [applianceSection, setApplianceSection] = useState<ApplianceSection>("overview");
   const params = useSearchParams();
 
-  // Links elsewhere open this page where they mean: ?tab=<tab> on that tab
+  // Links elsewhere open this page where they mean: ?tab=<tab> on that tab (with
+  // ?section=<section> on a section of Appliance)
   // (?tab=admin, from before the tabs were split, on Pools), ?addHost straight
   // into the form for a new host. Taken out of the address afterwards, so a
   // reload does not do it again.
@@ -184,10 +180,12 @@ export default function SettingsPage() {
     if (!isAdmin) return;
     const addHost = params.has("addHost");
     const asked = params.get("tab");
+    const section = params.get("section");
     const target = addHost || asked === "admin" ? "pools" : ADMIN_TABS.includes(asked ?? "") ? asked : null;
     if (!target) return;
     const timer = setTimeout(() => {
       setTab(target);
+      if (target === "appliance" && isApplianceSection(section)) setApplianceSection(section);
       if (addHost) {
         setEditingHost(null);
         setFormData(defaultHost);
@@ -1482,14 +1480,8 @@ export default function SettingsPage() {
 
             {/* Appliance: the machine XenMan runs on. The cards render nothing
                 off the appliance, except the certificate. */}
-            <TabsContent value="appliance" className="space-y-6">
-              <ApplianceUpdates />
-              <OsUpdates />
-              <NetworkSettings />
-              <AccessSettings />
-              <TimeSettings />
-              <DateFormatSettings />
-              <TlsCertificate />
+            <TabsContent value="appliance">
+              <ApplianceSettings section={applianceSection} onSection={setApplianceSection} />
             </TabsContent>
             </>
           )}

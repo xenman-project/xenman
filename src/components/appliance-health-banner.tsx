@@ -80,8 +80,8 @@ export function ApplianceHealthBanner() {
             {critical ? <ShieldAlert className="h-4 w-4 shrink-0" /> : <AlertTriangle className="h-4 w-4 shrink-0" />}
             <span className="flex-1">
               {w.message}.{" "}
-              <Link href="/settings?tab=appliance" className="font-medium underline underline-offset-2">
-                {w.id === "cert" ? "Settings → Appliance → HTTPS Certificate" : "Settings → Appliance"}
+              <Link href={w.id === "cert" ? "/settings?tab=appliance&section=certificate" : "/settings?tab=appliance"} className="font-medium underline underline-offset-2">
+                {w.id === "cert" ? "Settings → Appliance → Certificate" : "Settings → Appliance"}
               </Link>
             </span>
             {!critical && (

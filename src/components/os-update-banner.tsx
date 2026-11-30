@@ -88,7 +88,7 @@ export function OsUpdateBanner() {
       )}
       <span className="flex-1">
         {alert.message}.{" "}
-        <Link href="/settings?tab=appliance" className="font-medium underline underline-offset-2">
+        <Link href="/settings?tab=appliance&section=updates" className="font-medium underline underline-offset-2">
           Review under Settings → Appliance → Security Updates
         </Link>
       </span>

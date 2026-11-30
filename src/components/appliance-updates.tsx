@@ -116,7 +116,11 @@ function Usage({ label, used, total }: { label: string; used: number; total: num
   );
 }
 
-export function ApplianceUpdates() {
+/**
+ * The appliance's status card and its XenMan Updates card. Settings > Appliance
+ * shows them in different sections: `part` picks one (both by default).
+ */
+export function ApplianceUpdates({ part = "both" }: { part?: "status" | "updates" | "both" } = {}) {
   const dates = useDates();
   const [data, setData] = useState<UpdateState | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
@@ -239,6 +243,7 @@ export function ApplianceUpdates() {
 
   return (
     <>
+      {part !== "updates" && (
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
@@ -313,7 +318,9 @@ export function ApplianceUpdates() {
           {/* Security updates and restarts have their own card, OsUpdates. */}
         </CardContent>
       </Card>
+      )}
 
+      {part !== "status" && (
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
@@ -474,6 +481,7 @@ export function ApplianceUpdates() {
           )}
         </CardContent>
       </Card>
+      )}
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogContent>
