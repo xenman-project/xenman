@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, ChevronRight, Clock, LayoutDashboard, Network, Package, ShieldAlert, ShieldCheck, ShieldHalf } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ApplianceUpdates } from "@/components/appliance-updates";
 import { OsUpdates } from "@/components/os-updates";
 import { NetworkSettings } from "@/components/network-settings";
@@ -149,7 +149,6 @@ export function ApplianceSettings({ section, onSection }: { section: ApplianceSe
                   <AlertTriangle className="h-4 w-4" />
                   Attention
                 </CardTitle>
-                <CardDescription>What needs an administrator on this appliance</CardDescription>
               </CardHeader>
               <CardContent>
                 {attention.length === 0 ? (
