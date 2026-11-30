@@ -1472,10 +1472,18 @@ export default function SettingsPage() {
             </TabsContent>
 
             {/* Security: rules for every user's session, so admins only. */}
-            <TabsContent value="security" className="space-y-6">
-              <InactivitySettings />
-              <TwoFactorPolicyCard />
-              <SsoSettingsCard />
+            <TabsContent value="security">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Sign-in</CardTitle>
+                  <CardDescription>How users sign in to XenMan and how long their sessions last.</CardDescription>
+                </CardHeader>
+                <CardContent className="divide-y py-0">
+                  <TwoFactorPolicyCard />
+                  <InactivitySettings />
+                  <SsoSettingsCard />
+                </CardContent>
+              </Card>
             </TabsContent>
 
             {/* Appliance: the machine XenMan runs on. The cards render nothing

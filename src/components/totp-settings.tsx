@@ -7,11 +7,13 @@
 
 import { useEffect, useState } from "react";
 import { Copy, Download, ShieldCheck } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { SettingRow } from "@/components/setting-row";
 
 async function totpCall(body: Record<string, unknown>) {
   const res = await fetch("/api/auth/totp", {
@@ -356,11 +358,12 @@ export function TotpSettingsCard({ username }: { username?: string }) {
   );
 }
 
-/** Settings > Security: who has to sign in with a second factor. */
+/** Settings > Security: who has to sign in with a second factor, a row that opens a dialog. */
 export function TwoFactorPolicyCard() {
   const [require, setRequire] = useState<"none" | "admins" | "all" | null>(null);
   const [without, setWithout] = useState<{ admins: number; others: number } | null>(null);
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -376,7 +379,7 @@ export function TwoFactorPolicyCard() {
 
   async function save(value: "none" | "admins" | "all") {
     setSaving(true);
-    setMessage(null);
+    setError(null);
     try {
       const res = await fetch("/api/twofactor-policy", {
         method: "POST",
@@ -387,12 +390,11 @@ export function TwoFactorPolicyCard() {
       if (!res.ok) throw new Error(d.error || "Not saved.");
       setRequire(d.require);
       setWithout(d.withoutTotp ?? null);
-      setMessage({ ok: true, text: "Saved." });
       // Covered now without having it: this session can only set it up.
       const me = await fetch("/api/auth/me", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
       if (me?.mustSetUpTotp) window.location.assign("/setup-2fa");
     } catch (err) {
-      setMessage({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -400,49 +402,66 @@ export function TwoFactorPolicyCard() {
 
   const options: { value: "none" | "admins" | "all"; label: string; hint: string }[] = [
     { value: "none", label: "Not required", hint: "Each user decides under Settings > Account." },
-    { value: "admins", label: "Required for administrators", hint: "Administrators without it have to set it up at their next sign-in." },
-    { value: "all", label: "Required for everyone", hint: "Every user without it has to set it up at their next sign-in." },
+    { value: "admins", label: "Required for administrators", hint: "Administrators without it must set it up at their next sign-in." },
+    { value: "all", label: "Required for all users", hint: "Users without it must set it up at their next sign-in." },
   ];
+  const missing =
+    without && require !== null && require !== "none" ? without.admins + (require === "all" ? without.others : 0) : 0;
+  const summary =
+    require === null ? "" : (
+      <>
+        {options.find((o) => o.value === require)?.label}
+        {missing > 0 && <span className="text-amber-600"> · {missing} not set up yet</span>}
+      </>
+    );
 
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex items-center gap-2">
-          <ShieldCheck className="h-4 w-4 text-zinc-500" />
-          <div>
-            <CardTitle className="text-base">Two-factor sign-in</CardTitle>
-            <CardDescription>Who has to sign in with a code from an authenticator app</CardDescription>
+    <>
+      <SettingRow label="Two-factor sign-in" value={summary} onAction={() => { setError(null); setOpen(true); }} disabled={require === null} />
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4" /> Two-Factor Sign-In
+            </DialogTitle>
+            <DialogDescription>Users who must sign in with a code from an authenticator app.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3 text-sm">
+            <div className="grid gap-2" role="radiogroup">
+              {options.map((o) => (
+                <label key={o.value} className="flex cursor-pointer items-start gap-2">
+                  <input
+                    type="radio"
+                    name="twofactor-require"
+                    className="mt-1"
+                    checked={require === o.value}
+                    disabled={saving || require === null}
+                    onChange={() => save(o.value)}
+                  />
+                  <span>
+                    <span className="font-medium">{o.label}</span>
+                    <span className="block text-muted-foreground">{o.hint}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            {without && require !== "none" && (without.admins > 0 || (require === "all" && without.others > 0)) && (
+              <p className="text-amber-600">
+                Not set up yet: {without.admins} administrator{without.admins === 1 ? "" : "s"}
+                {require === "all" ? `, ${without.others} other user${without.others === 1 ? "" : "s"}` : ""}. They are prompted at their
+                next sign-in.
+              </p>
+            )}
+            {error && <p className="text-red-500">{error}</p>}
           </div>
-        </div>
-      </CardHeader>
-      <CardContent className="grid gap-3">
-        <div className="grid gap-2" role="radiogroup">
-          {options.map((o) => (
-            <label key={o.value} className="flex cursor-pointer items-start gap-2 text-sm">
-              <input
-                type="radio"
-                name="twofactor-require"
-                className="mt-1"
-                checked={require === o.value}
-                disabled={saving || require === null}
-                onChange={() => save(o.value)}
-              />
-              <span>
-                <span className="font-medium">{o.label}</span>
-                <span className="block text-muted-foreground">{o.hint}</span>
-              </span>
-            </label>
-          ))}
-        </div>
-        {without && require !== "none" && (without.admins > 0 || (require === "all" && without.others > 0)) && (
-          <p className="text-sm text-amber-600">
-            Not set up yet: {without.admins} administrator{without.admins === 1 ? "" : "s"}
-            {require === "all" ? `, ${without.others} other user${without.others === 1 ? "" : "s"}` : ""}. They are asked at their next
-            sign-in -- you too, if you are one of them.
-          </p>
-        )}
-        {message && <p className={`text-sm ${message.ok ? "text-emerald-600" : "text-red-500"}`}>{message.text}</p>}
-      </CardContent>
-    </Card>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
