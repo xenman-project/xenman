@@ -110,7 +110,7 @@ export function SsoSettingsCard() {
 
   return (
     <>
-      <SettingRow icon={KeyRound} label="Microsoft Entra ID" value={summary} tone={!view ? "text" : view.enabled ? "on" : "off"} onAction={edit} disabled={!view} />
+      <SettingRow icon={KeyRound} label="Microsoft Entra ID" value={summary} tone={!view ? "text" : view.enabled ? "on" : "off"} action={view?.enabled ? "Change" : "Configure"} onAction={edit} disabled={!view} />
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-2xl">
