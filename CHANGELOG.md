@@ -4,12 +4,20 @@ All notable changes to XenMan. Each release on GitHub takes its notes from the
 section of its version here; a release candidate (`v1.2.3-rc.1`) from the
 section of the version it leads to.
 
-## [1.1.0] - Unreleased
+## [1.0.6] - 2026-12-03
+
+### Highlights
+
+#### Reworked settings
+Appliance settings are organized in sections, and security settings are compact rows with dialogs.
+
+![Security settings](https://raw.githubusercontent.com/xenman-project/xenman/main/docs/releases/1.0.6/security-settings.png)
 
 ### Changed
 - **Appliance settings** – organized in sections: Overview, Updates, Network, Access, Date & Time and Certificate. The Overview shows what needs action.
 - **Security Updates** – status first, with schedule, proxy and reminders as compact rows.
 - **Security settings** – two-factor sign-in, inactivity timeout and Microsoft Entra ID as compact rows with dialogs.
+- **Node.js 24.23.0** – the appliance runs the latest Node.js 24 release.
 
 ## [1.0.5] - 2026-11-27
 
