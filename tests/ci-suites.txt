@@ -41,3 +41,4 @@ xu-mail
 os-schedule
 policy
 request
+perfmon

@@ -65,6 +65,7 @@ import { DesignateCoordinatorDialog, EnterMaintenanceDialog } from "@/components
 import { RemoveServerDialog, removeBlockedReason } from "@/components/pool/remove-server-dialog";
 import { XenUpdatesTab } from "@/components/xen-updates-tab";
 import { PerfCharts } from "@/components/perf-charts";
+import { PerfmonAlertsButton } from "@/components/perfmon-alerts";
 import { XenVM } from "@/lib/types";
 import { CreateVmDialog } from "@/components/create-vm-dialog";
 import { RecentTasks } from "@/components/recent-tasks";
@@ -877,7 +878,12 @@ export function XenHostDetail() {
           </TabsContent>
 
           <TabsContent value="performance">
-            <PerfCharts key={`${hostId}:${xenHostRef}`} conn={conn} hostRef={xenHostRef} />
+            <PerfCharts
+              key={`${hostId}:${xenHostRef}`}
+              conn={conn}
+              hostRef={xenHostRef}
+              actions={isAdmin ? <PerfmonAlertsButton conn={conn} kind="host" objectRef={xenHostRef} name={xenHost.nameLabel} /> : undefined}
+            />
           </TabsContent>
 
           <TabsContent value="updates">

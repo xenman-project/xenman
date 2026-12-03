@@ -1408,6 +1408,40 @@ function coordModel(method, p) {
   return undefined;
 }
 
+// perfmon-model: performance alerts as XenCenter writes them -- other_config
+// "perfmon" (XML) on VMs, hosts and SRs, the control domain's on its VM, the
+// pool's mail-destination / ssmtp-mailhub / mail-language -- and the host
+// plugin perfmon. perfmon-not-running: refresh fails with ERROR_111 until
+// start; perfmon-refresh-fails: every refresh fails otherwise.
+function perfmonModel(method, p) {
+  const h = p[1];
+  st.pm ??= { oc: {}, started: false };
+  const m = /^(VM|host|SR|pool).(get_other_config|add_to_other_config|remove_from_other_config)$/.exec(method);
+  if (m) {
+    const oc = (st.pm.oc[h] ??= {});
+    if (m[2] === "get_other_config") return { ...oc };
+    if (m[2] === "add_to_other_config") {
+      if (p[2] in oc) fail("MAP_DUPLICATE_KEY", m[1], "other_config", h, p[2]);
+      oc[p[2]] = p[3];
+      log(`${m[1]}.add_to_other_config ${h} ${p[2]}=${p[3]}`);
+      return "";
+    }
+    if (p[2] in oc) log(`${m[1]}.remove_from_other_config ${h} ${p[2]}`);
+    delete oc[p[2]];
+    return "";
+  }
+  if (method === "host.call_plugin" && p[2] === "perfmon") {
+    log(`perfmon ${p[3]} on ${h}`);
+    if (p[3] === "start") { st.pm.started = true; return "True"; }
+    if (flag("perfmon-not-running") && !st.pm.started) fail("XENAPI_PLUGIN_FAILURE", "refresh", "", "ERROR_111: perfmon is not running");
+    if (flag("perfmon-refresh-fails")) fail("XENAPI_PLUGIN_FAILURE", "refresh", "", "some other failure");
+    return "True";
+  }
+  if (method === "pool.get_all") return [POOL];
+  if (method === "PBD.get_all_records") return { "OpaqueRef:pbd-pm-1": { SR: "OpaqueRef:sr-nfs", host: H1 }, "OpaqueRef:pbd-pm-2": { SR: "OpaqueRef:sr-nfs", host: H2 } };
+  return undefined;
+}
+
 function rpc(method, p) {
   currentMethod = method;
   const m = mode();
@@ -1430,6 +1464,10 @@ function rpc(method, p) {
   try { floor = Number(fs.readFileSync(path.join(DIR, "session-floor"), "utf8").trim()) || 0; } catch {}
   if (floor && Number(String(p[0]).slice("OpaqueRef:session-".length)) <= floor) fail("SESSION_INVALID", p[0]);
   const h = p[1];
+  if (flag("perfmon-model")) {
+    const r = perfmonModel(method, p);
+    if (r !== undefined) return r;
+  }
   if (flag("coord-model") && !inCoordModel) {
     const r = coordModel(method, p);
     if (r !== undefined) return r;

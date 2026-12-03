@@ -3,7 +3,7 @@
 import { useDates } from "@/context/date-format-context";
 import { formatDate, formatTime, type DateFormat } from "@/lib/date-format";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RefreshCw, Settings2 } from "lucide-react";
 import type { HostConnection } from "@/lib/types";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -512,7 +512,20 @@ function NotRecorded({ chart, canEdit }: { chart: PerfChart; canEdit: boolean })
 }
 
 /** The Performance tab of a VM (vmRef), a host (hostRef) or the whole pool (pool). */
-export function PerfCharts({ conn, vmRef, hostRef, pool }: { conn: HostConnection; vmRef?: string; hostRef?: string; pool?: boolean }) {
+export function PerfCharts({
+  conn,
+  vmRef,
+  hostRef,
+  pool,
+  actions,
+}: {
+  conn: HostConnection;
+  vmRef?: string;
+  hostRef?: string;
+  pool?: boolean;
+  /** Buttons beside Edit graphs (the alerts of what is shown). */
+  actions?: ReactNode;
+}) {
   const { role } = useAuth();
   const kind: GraphKind = pool ? "pool" : vmRef ? "vm" : "host";
   const [period, setPeriod] = useState<Period>("10m");
@@ -627,11 +640,16 @@ export function PerfCharts({ conn, vmRef, hostRef, pool }: { conn: HostConnectio
           </Button>
         ))}
         {loading && <RefreshCw className="h-4 w-4 animate-spin text-muted-foreground" />}
-        {canEdit && graphs && (
-          <Button size="sm" variant={editing ? "default" : "outline"} className="ml-auto" onClick={() => setEditing((e) => !e)}>
-            <Settings2 className="h-4 w-4" />
-            Edit graphs
-          </Button>
+        {(actions || (canEdit && graphs)) && (
+          <div className="ml-auto flex flex-wrap gap-2">
+            {actions}
+            {canEdit && graphs && (
+              <Button size="sm" variant={editing ? "default" : "outline"} onClick={() => setEditing((e) => !e)}>
+                <Settings2 className="h-4 w-4" />
+                Edit graphs
+              </Button>
+            )}
+          </div>
         )}
       </div>
       {editing && graphs && (

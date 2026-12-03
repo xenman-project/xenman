@@ -80,6 +80,7 @@ import { WlbTab } from "@/components/wlb-tab";
 import { PvsTab } from "@/components/pvs/pvs-tab";
 import { HostNetworking } from "@/components/networking/host-networking";
 import { PerfCharts } from "@/components/perf-charts";
+import { AlertMailButton } from "@/components/perfmon-alerts";
 import { takePendingPoolTab } from "@/components/xen-updates-overview";
 import type { HostConnection } from "@/lib/types";
 import { XenHostRecord } from "@/lib/types";
@@ -1226,7 +1227,7 @@ export function HostDetail() {
           {/* One line per host; mounted only while open, as it polls every host. */}
           {/* key: another pool starts afresh, without the last one's figures. */}
           <TabsContent value="performance">
-            <PerfCharts key={hostId} conn={conn} pool />
+            <PerfCharts key={hostId} conn={conn} pool actions={isAdmin ? <AlertMailButton conn={conn} /> : undefined} />
           </TabsContent>
 
           <TabsContent value="updates">

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Loader2, MoreHorizontal, Plug, Star, Trash2, Unplug, Wrench, XCircle, Eraser, Scissors } from "lucide-react";
+import { Bell, CheckCircle2, Loader2, MoreHorizontal, Plug, Star, Trash2, Unplug, Wrench, XCircle, Eraser, Scissors } from "lucide-react";
 import type { HostConnection } from "@/lib/types";
 import { SR_TEXTS, type SrCommand, type SrState } from "@/lib/sr-manage";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ConfirmNameDialog } from "@/components/networking/confirm-name";
 import { xenNet } from "@/components/networking/host-networking";
+import { PerfmonAlertsDialog } from "@/components/perfmon-alerts";
 
 // XenCenter's SR menu (lib/sr-manage.ts): Repair, Detach, Forget, Destroy, Set
 // as Default and Reclaim freed space, each with XenCenter's question and, when
@@ -46,7 +47,8 @@ export function SrActionsMenu({ conn, state, onDone }: { conn: HostConnection; s
   const [error, setError] = useState<string | null>(null);
   const [repairResult, setRepairResult] = useState<"ok" | string | null>(null);
   const entries = MENU.filter((m) => m.command in state.commands);
-  if (entries.length === 0) return null;
+  // Alerts are always offered: the menu is for administrators only.
+  const [alertsOpen, setAlertsOpen] = useState(false);
 
   function close() {
     if (busy) return;
@@ -96,6 +98,11 @@ export function SrActionsMenu({ conn, state, onDone }: { conn: HostConnection; s
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={() => setAlertsOpen(true)}>
+            <Bell className="h-3.5 w-3.5" />
+            <span className="ml-2">Alerts</span>
+          </DropdownMenuItem>
+          {entries.length > 0 && <DropdownMenuSeparator />}
           {entries.map((m, i) => {
             const reason = state.commands[m.command];
             return (
@@ -115,6 +122,8 @@ export function SrActionsMenu({ conn, state, onDone }: { conn: HostConnection; s
           })}
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <PerfmonAlertsDialog conn={conn} kind="sr" objectRef={state.ref} name={state.name} open={alertsOpen} onOpenChange={setAlertsOpen} />
 
       {/* Detach, Forget, Reclaim freed space: XenCenter's question. */}
       {confirm && (

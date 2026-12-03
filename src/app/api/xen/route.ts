@@ -142,6 +142,7 @@ import {
   type IscsiLunConfig, type IscsiTarget,
 } from "@/lib/sr-iscsi";
 import { checkCoordinatorChange, coordinatorOptions, getMaintenanceJob, runningFor, runningInPool, sessionCall, startDesignate, startMaintenance } from "@/lib/host-maintenance-job";
+import { parseAlertMailInput, parseAlertsInput, PerfmonRefused, readAlertMail, readAlerts, saveAlertMail, saveAlerts } from "@/lib/xen-perfmon";
 import { deleteVmss, parseVmssInput, runVmssNow, saveVmss, setVmSchedule, setVmssEnabled, vmssOverview, VmssRefused } from "@/lib/xen-vmss";
 import { getDom0MemoryJob, runningDom0Job, startDom0MemoryChange } from "@/lib/dom0-memory-job";
 import { checkJoin, getMemberJob, runningMemberJob, startAddServer, startRemoveServer, type MemberContext } from "@/lib/pool-membership-job";
@@ -848,7 +849,7 @@ const READ_ONLY_ACTIONS = new Set([
   "pool_networks", "task_status", "tasks_list", "network_job_status", "gpu_overview", "memory_overview", "vm_memory_job_status", "host_dom0_job_status", "pool_member_job_status", "license_overview",
   "vm_export_status", "vm_snapshots", "vm_guest_metrics", "pool_wlb_status", "host_networking",
   "vm_copy_check", "vm_snapshot_to_template_check", "vm_import_targets", "vm_gpu", "sr_states", "host_maintenance_job_status", "pool_coordinator_options",
-  "pvs_overview", "pvs_vm_status", "vmss_overview",
+  "pvs_overview", "pvs_vm_status", "vmss_overview", "perfmon_get", "alert_mail_get",
   "event_register", "event_poll", "event_poll_multi", "alerts_fetch", "rrd", "rrd_sources",
 ]);
 
@@ -893,6 +894,7 @@ const ADMIN_ONLY_ACTIONS = new Set([
   "gpu_set_placement", "gpu_set_enabled_types",
   // PVS-Accelerator: a site's cache storage, adding and removing sites (lib/xen-pvs.ts).
   "pvs_site_save", "pvs_site_remove",
+  "alert_mail_set",
   // Recording a data source costs the host memory and disk for its RRD.
   "rrd_record",
 ]);
@@ -2671,6 +2673,45 @@ async function dispatch(request: NextRequest) {
         }
       }
 
+      // Performance alerts (lib/xen-perfmon.ts), as XenCenter's Properties > Alerts and
+      // pool Email Options: a VM's for operators and administrators, a host's, an
+      // SR's and the pool's e-mail for administrators.
+      case "perfmon_get":
+      case "perfmon_set":
+      case "alert_mail_get":
+      case "alert_mail_set": {
+        const poolId = lookupSession(sessionRef)?.hostId ?? "";
+        const call = sessionCall({ poolId, address: host, port, useSsl, sessionRef, actor: auth.sub, role: auth.role, ip: clientIp(request) });
+        try {
+          switch (action) {
+            case "perfmon_get": {
+              const kind = body.kind;
+              if (kind !== "host" && kind !== "vm" && kind !== "sr") return NextResponse.json({ error: "Invalid object type" }, { status: 400 });
+              if (!isXenRef(body.ref)) return NextResponse.json({ error: "No object given" }, { status: 400 });
+              return NextResponse.json(await readAlerts(call, kind, body.ref));
+            }
+            case "perfmon_set": {
+              const input = parseAlertsInput(body.kind, body);
+              if (input.kind !== "vm" && auth.role !== "admin") return NextResponse.json({ error: "Insufficient permissions" }, { status: 403 });
+              if (!isXenRef(body.ref)) return NextResponse.json({ error: "No object given" }, { status: 400 });
+              const r = await saveAlerts(call, body.ref, input);
+              return NextResponse.json({ success: true, auditNote: `alerts of ${input.kind} "${str(body.name) ?? body.ref}": ${r.summary}` });
+            }
+            case "alert_mail_get":
+              return NextResponse.json(await readAlertMail(call));
+            default: {
+              const mail = parseAlertMailInput(body.mail);
+              await saveAlertMail(call, mail);
+              return NextResponse.json({ success: true, auditNote: mail.enabled ? `alert e-mail to ${mail.to} via ${mail.server}:${mail.port}` : "alert e-mail off" });
+            }
+          }
+        } catch (err) {
+          if (err instanceof PerfmonRefused) return NextResponse.json({ error: err.message }, { status: err.status });
+          if (err instanceof XenApiError) return NextResponse.json({ error: vmssWhy(err) }, { status: 502 });
+          throw err;
+        }
+      }
+
       case "tasks_list": {
         // Recent Tasks of the session's pool (lib/recent-tasks.ts); a host's are filtered in the browser.
         const poolId = lookupSession(sessionRef)?.hostId ?? "";
@@ -4080,6 +4121,8 @@ const TRACKED_ACTIONS: Record<string, { operation: (f: Fields) => string; object
   vmss_save: { operation: (f) => (str(f.vmssRef) ? "Change snapshot schedule" : "Create snapshot schedule"), object: (f) => ({ class: "pool", name: str((f.schedule as Record<string, unknown> | undefined)?.name) }) },
   vmss_delete: { operation: () => "Delete snapshot schedule", object: (f) => ({ class: "pool", name: str(f.vmssName) }) },
   vmss_set_enabled: { operation: (f) => (f.enabled === true ? "Enable snapshot schedule" : "Disable snapshot schedule"), object: (f) => ({ class: "pool", name: str(f.vmssName) }) },
+  perfmon_set: { operation: () => "Change alerts", object: (f) => ({ class: f.kind === "vm" ? "VM" : f.kind === "host" ? "host" : "SR", ref: str(f.ref), name: str(f.name) }) },
+  alert_mail_set: { operation: () => "Change alert e-mail", object: () => ({ class: "pool" }) },
   vmss_run_now: { operation: () => "Run snapshot schedule", object: (f) => ({ class: "pool", name: str(f.vmssName) }) },
   vm_set_snapshot_schedule: { operation: () => "Change snapshot schedule", object: (f) => vmObj(f) },
 };
@@ -4185,7 +4228,7 @@ export async function POST(request: NextRequest) {
 
   // What a new iSCSI SR became (formatted or reattached) only the action knows; it says so in its answer.
   let note: string | undefined;
-  if (outcome === "success" && (action === "sr_iscsi_create" || action.startsWith("vmss_") || action === "vm_set_snapshot_schedule")) {
+  if (outcome === "success" && (action === "sr_iscsi_create" || action.startsWith("vmss_") || action === "vm_set_snapshot_schedule" || action === "perfmon_set" || action === "alert_mail_set")) {
     try {
       const answer = (await response.clone().json()) as { auditNote?: unknown };
       if (typeof answer.auditNote === "string") note = answer.auditNote;

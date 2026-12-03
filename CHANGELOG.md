@@ -4,6 +4,11 @@ All notable changes to XenMan. Each release on GitHub takes its notes from the
 section of its version here; a release candidate (`v1.2.3-rc.1`) from the
 section of the version it leads to.
 
+## [Unreleased]
+
+### New
+- **Performance alerts** – CPU, network, disk, memory and storage throughput alerts per VM, host and SR, as in XenCenter, with e-mail notifications per pool.
+
 ## [1.0.6] - 2026-12-03
 
 ### Highlights

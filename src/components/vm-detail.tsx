@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PerfCharts } from "@/components/perf-charts";
+import { PerfmonAlertsButton } from "@/components/perfmon-alerts";
 import {
   Table,
   TableBody,
@@ -1468,7 +1469,12 @@ function VmDetailView({ hostId, vmRef }: { hostId: string; vmRef: string }) {
           {/* Mounted only while open: it polls the host while shown. */}
           {/* key: another VM starts afresh, without the last one's figures. */}
           <TabsContent value="performance" className="mt-4">
-            <PerfCharts key={`${hostId}:${vmRef}`} conn={conn} vmRef={vmRef} />
+            <PerfCharts
+              key={`${hostId}:${vmRef}`}
+              conn={conn}
+              vmRef={vmRef}
+              actions={canAct ? <PerfmonAlertsButton conn={conn} kind="vm" objectRef={vmRef} name={vm.nameLabel} /> : undefined}
+            />
           </TabsContent>
 
           <TabsContent value="memory" className="mt-4">
