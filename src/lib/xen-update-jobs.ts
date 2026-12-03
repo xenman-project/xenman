@@ -1900,6 +1900,8 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
             for (const x of batch) if (x) due.push(x);
           }
           const failed: string[] = [];
+          // One sentence per VM for the notes (and the report): which, where to, why not.
+          const notMoved: string[] = [];
           let moved = 0;
           let settle: Promise<void> | null = null;
           let gpuTurn: Promise<unknown> = Promise.resolve();
@@ -1950,6 +1952,7 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
               } catch (err) {
                 gaveUp.add(vm);
                 failed.push(`${name} (${friendlyXapiError(err)})`);
+                notMoved.push(`${name} was not moved back to its host. ${friendlyXapiError(err)}`);
               }
               return;
             }
@@ -1973,6 +1976,7 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
                   } catch (e) {
                     gaveUp.add(vm);
                     failed.push(`${name} → ${toName} (${friendlyXapiError(e)})`);
+                    notMoved.push(`${name} was not moved back to ${toName}. ${friendlyXapiError(e)}`);
                   }
                 }
               });
@@ -1988,6 +1992,7 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
               if (err instanceof StopRequested) throw stopHere();
               gaveUp.add(vm);
               failed.push(`${name} → ${toName} (${friendlyXapiError(err)})`);
+              notMoved.push(`${name} was not moved back to ${toName}. ${friendlyXapiError(err)}`);
             }
           };
           const queue = [...due];
@@ -2000,9 +2005,7 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
             "done",
             !due.length ? "no VMs to migrate back" : failed.length ? `${moved} migrated back; not migrated: ${failed.join(", ")}` : `${moved} migrated back`,
           );
-          if (failed.length) {
-            job.notes.push(`The following VMs could not be migrated back and continue to run on their current host: ${failed.join(", ")}`);
-          }
+          job.notes.push(...notMoved);
           continue steps;
         }
         case "refresh":

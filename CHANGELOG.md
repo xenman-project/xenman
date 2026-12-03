@@ -9,6 +9,9 @@ section of the version it leads to.
 ### New
 - **Performance alerts** – CPU, network, disk, memory and storage throughput alerts per VM, host and SR, as in XenCenter, with e-mail notifications per pool.
 
+### Changed
+- **Update e-mails** – a short summary of the result, with the full report attached as PDF.
+
 ## [1.0.6] - 2026-12-03
 
 ### Highlights

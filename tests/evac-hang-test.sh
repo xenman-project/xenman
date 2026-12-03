@@ -70,8 +70,8 @@ check "  the step says what it waits for" true "$(field 'd.job.steps.some(s=>s.s
 check "  the cancel was ignored by XenServer" 1 "$(grep -c '^cancel ignored' "$FX/calls.log")"
 check "  audited" 1 "$(audited xen_update_attention)"
 for _ in $(seq 20); do [ "$(mails)" -gt "$N0" ] && break; sleep 0.3; done
-check "  one mail: attention needed" "$((N0 + 1)) true" "$(mails) $(last | grep -A1 '^Subject:' | tr -d '\r\n' | grep -q 'attention_needed' && echo true || echo false)"
-check "  it says what the button does" true "$(last | tr -d '\r\n' | grep -q "Restart the coordinator's toolstack and continue" && echo true || echo false)"
+check "  one mail: attention needed" "$((N0 + 1)) true" "$(mails) $(last | grep -A1 '^Subject:' | tr -d '\r\n' | grep -qiE 'action[_ ]required' && echo true || echo false)"
+check "  it says what the button does" true "$(last | tr -d '\r\n' | grep -q "Restart the toolstack of xs-01 and continue" && echo true || echo false)"
 check "  no VM moved to the blocked host meanwhile" 0 "$(grep -c '^migrate refused' "$FX/calls.log")"
 check "an operator may not confirm" 403 "$(code $O -X POST "$JB" $J -d "{\"action\":\"restart-coordinator\",\"id\":\"$ID\"}")"
 check "  nothing restarted" 0 "$(grep -c 'evacuation mark of' "$FX/calls.log")"

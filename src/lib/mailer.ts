@@ -28,6 +28,8 @@ export async function sendMail(message: {
   subject: string;
   text: string;
   html: string;
+  /** Files to attach, e.g. a PDF report. */
+  attachments?: { filename: string; content: Buffer; contentType: string }[];
 }): Promise<"sent" | "no-smtp"> {
   const config = loadSmtpConfig();
   if (!config) return "no-smtp";

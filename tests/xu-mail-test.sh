@@ -34,6 +34,8 @@ run_job() { # run_job <json extra>: starts a pool update, waits for its end, pri
 mails() { ls $MAIL | wc -l; }
 # The last mail, quoted-printable undone, so plain text can be searched.
 last() { $NODE -e 'const fs=require("fs");const d=process.argv[1];const f=fs.readdirSync(d).sort((a,b)=>parseInt(a)-parseInt(b)).pop();process.stdout.write(fs.readFileSync(d+"/"+f,"latin1").replace(/=\r?\n/g,"").replace(/=([0-9A-F]{2})/g,(m,h)=>String.fromCharCode(parseInt(h,16))))' $MAIL; }
+# The PDF attached to the last mail, its bytes as latin1 (the report's streams are not compressed).
+pdf() { $NODE -e 'const fs=require("fs");const d=process.argv[1];const f=fs.readdirSync(d).sort((a,b)=>parseInt(a)-parseInt(b)).pop();const raw=fs.readFileSync(d+"/"+f,"latin1");const m=/Content-Type: application\/pdf[\s\S]*?\r?\n\r?\n([A-Za-z0-9+\/=\r\n]+)/.exec(raw);process.stdout.write(m?Buffer.from(m[1].replace(/\s+/g,""),"base64").toString("latin1"):"")' $MAIL; }
 auditlast() { $NODE -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse).filter(x=>x.action==="xen_update_mail");const x=l.pop();console.log(x?x.outcome+" "+x.detail:"none")' $DATA/audit.jsonl; }
 
 echo "=== no mail server ==="
@@ -48,18 +50,24 @@ check "plan says it can reach someone" "true 1" "$(curl -s $A -X POST $JB $J -d 
 start_fake
 check "finished" done "$(run_job '')"
 check "  one mail, to the admin" "1 <admin@example.org>" "$(mails) $(last | grep -m1 '^X-Rcpt:' | sed 's/X-Rcpt: //')"
-check "  subject" 1 "$(last | grep -c '^Subject: XenMan: update of pool Production finished')"
-check "  short: one line for the hosts that went through, none of their steps" "1 0 0" \
-  "$(last | grep -c '^2 hosts updated') $(last | grep -c '^xs-0') $(last | grep -c 'Install 2 updates')"
-check "  the plan's warnings left out of it" 0 "$(last | grep -c 'Workload Balancing is paused')"
-check "  links to XenMan as it was used" 1 "$(last | grep -m1 -c "XenMan: http://127.0.0.1:$PORT/")"
+check "  subject" 1 "$(last | grep -c '^Subject: XenMan: XenServer update of pool Production completed')"
+check "  short: the key facts, one line for the hosts, none of their steps" "1 1 0 0" \
+  "$(last | grep -c '^Pool  *Production') $(last | grep -c '^Hosts  *2 hosts updated') $(last | grep -c '^xs-0') $(last | grep -c 'Install 2 updates')"
+check "  the plan's warnings left out of it" "0 0" "$(last | grep -c 'Workload Balancing is paused') $(pdf | grep -c 'Workload Balancing is paused')"
+check "  links to XenMan as it was used" 1 "$(last | grep -m1 -c "Open in XenMan: http://127.0.0.1:$PORT/")"
 check "  audited as sent" "success sent to 1 administrator" "$(auditlast)"
-check "  dates in the default format, English (US)" 1 "$(last | grep -cE '^Started by admin on [0-9]{1,2}/[0-9]{1,2}/20[0-9]{2}, [0-9]{1,2}:[0-9]{2}:[0-9]{2} (AM|PM), ended ')"
+check "  dates in the default format, English (US)" 1 "$(last | grep -cE '^Started  *[0-9]{1,2}/[0-9]{1,2}/20[0-9]{2}, [0-9]{1,2}:[0-9]{2} (AM|PM).?$')"
+check "  the report attached as a PDF, named after pool and day" "1 1" \
+  "$(last | grep -c 'Content-Type: application/pdf') $(last | grep -cE 'filename="?XenMan-Update-Report_Production_20[0-9]{2}-[0-9]{2}-[0-9]{2}\.pdf')"
+check "  a PDF with summary, hosts, items and the log of every step" "1 1 1 1 1 1" \
+  "$(pdf | head -c 8 | grep -c '%PDF-1.4') $(pdf | grep -c '(Update completed)') $(pdf | grep -m1 -c '(Hosts)') $(pdf | grep -c '(Items requiring attention)') $(pdf | grep -c '(Step log)') $(pdf | grep -m1 -c 'Install 2 updates')"
+check "  the hosts with their result" "1 1" "$(pdf | grep -m1 -c '(xs-01)') $(pdf | grep -m1 -c '(Updated)')"
 
 start_fake; touch $FX/apply-fails
 check "failed" failed "$(run_job '')"
-check "  mail says so, with the error" "1 1" "$(last | grep -c '^Subject: XenMan: update of pool Production failed') $(last | grep -m1 -c 'APPLY_UPDATES_FAILED')"
-check "  the host it stopped at listed, with what was left" "1 1" "$(last | grep -c '^xs-01$') $(last | grep -m1 -c 'Restart host')"
+check "  mail says so, the report has the error" "1 1 1" \
+  "$(last | grep -c '^Subject: XenMan: XenServer update of pool Production failed') $(last | grep -cE '^Attention  *[0-9]+ items?, see the attached report') $(pdf | grep -m1 -c 'APPLY_UPDATES_FAILED')"
+check "  the report: the host it stopped at failed, what was left skipped" "1 1 1" "$(pdf | grep -m1 -c '(xs-01)') $(pdf | grep -m1 -c '(Failed)') $(pdf | grep -m1 -cE '\((Not run|Skipped)\)')"
 rm -f $FX/apply-fails
 
 start_fake
@@ -73,7 +81,7 @@ for _ in $(seq 60); do grep -q Async.host.evacuate $FX/calls.log 2>/dev/null && 
 curl -s $A -X POST $JB $J -d "{\"action\":\"stop\",\"id\":\"$id\"}" >/dev/null
 for _ in $(seq 120); do s=$(curl -s $A "$JB?id=$id" | field d.job.state); [ "$s" != running ] && break; sleep 0.5; done; sleep 1.5
 check "stopped" stopped "$s"
-check "  mail says who stopped it" "1 1" "$(last | grep -c '^Subject: XenMan: update of pool Production was stopped') $(last | grep -m1 -c 'was stopped by admin')"
+check "  mail says who stopped it" "1 1" "$(last | grep -c '^Subject: XenMan: XenServer update of pool Production stopped') $(last | grep -m1 -c '^Stopped by  *admin')"
 rm -f $FX/evacuate-slow
 
 echo "=== links in mails ==="
@@ -91,7 +99,7 @@ curl -s $A -X POST $B/api/auth/users $J -d '{"username":"inv1","role":"viewer","
 check "so does an invitation" true "$(link /invite | grep -q '^https://xenman.example.org/invite?token=' && echo true || echo false)"
 start_fake
 run_job '' >/dev/null
-check "and the update report" 1 "$(last | grep -m1 -c 'XenMan: https://xenman.example.org/')"
+check "and the update report" 1 "$(last | grep -m1 -c 'Open in XenMan: https://xenman.example.org/')"
 
 echo "=== the date format (Settings -> Time) ==="
 DS=$B/api/display-settings
@@ -101,11 +109,11 @@ check "set to German" de-DE "$(curl -s $A -X POST $DS $J -d '{"dateFormat":"de-D
 check "  audited" 1 "$(grep -c '"action":"date_format_saved".*"detail":"en-US -> de-DE"' $DATA/audit.jsonl)"
 start_fake
 run_job '' >/dev/null
-check "  the update mail then says 04.11.2026, 14:17:50" 1 "$(last | grep -cE '^Started by admin on [0-9]{2}\.[0-9]{2}\.20[0-9]{2}, [0-9]{2}:[0-9]{2}:[0-9]{2}, ended ')"
+check "  the update mail then says 04.11.2026, 14:17" 1 "$(last | grep -cE '^Started  *[0-9]{2}\.[0-9]{2}\.20[0-9]{2}, [0-9]{2}:[0-9]{2}.?$')"
 check "set to ISO 8601" iso "$(curl -s $A -X POST $DS $J -d '{"dateFormat":"iso"}' | field d.dateFormat)"
 start_fake
 run_job '' >/dev/null
-check "  the mail then says 2026-11-04 14:17:50" 1 "$(last | grep -cE '^Started by admin on 20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}, ended ')"
+check "  the mail then says 2026-11-04 14:17" 1 "$(last | grep -cE '^Started  *20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}.?$')"
 curl -s $A -X POST $B/api/auth/users $J -d '{"username":"view2","password":"Pass-12345-xm","role":"viewer"}' >/dev/null
 curl -s -c /var/tmp/xm-v -X POST $B/api/auth/login $J -d '{"username":"view2","password":"Pass-12345-xm"}' >/dev/null
 check "everyone reads it, only an admin sets it" "iso 403" \

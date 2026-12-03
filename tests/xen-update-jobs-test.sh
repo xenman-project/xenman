@@ -278,8 +278,8 @@ ID=$(field 'd.job.id' < $B)
 for _ in $(seq 120); do code $A "$JB?id=$ID" >/dev/null; [ "$(field 'd.job.state' < $B)" != running ] && break; sleep 0.5; done
 check "the update still finishes" done "$(field 'd.job.state' < $B)"
 check "  a passed-through device is not tried again" 1 "$(grep -c 'Async.VM.pool_migrate \["OpaqueRef:vm-2"' "$FX/calls.log")"
-check "  the step says which VM stayed, where it belongs and why" true "$(field 'd.job.steps.find(x=>x.kind==="vms-back"&&x.hostName==="xs-02").detail.includes("db-01 → xs-02 (VM_HAS_PCI_ATTACHED")' < $B)"
-check "  and a note for afterwards" true "$(field 'd.job.notes.some(n=>n.includes("continue to run on their current host"))' < $B)"
+check "  the step says which VM stayed, where it belongs and why" true "$(field 'd.job.steps.find(x=>x.kind==="vms-back"&&x.hostName==="xs-02").detail.includes("db-01 → xs-02 (A PCI device is passed through")' < $B)"
+check "  and a note for afterwards" true "$(field 'd.job.notes.some(n=>n==="db-01 was not moved back to xs-02. A PCI device is passed through to the VM, so it cannot be migrated.")' < $B)"
 check "  the VM keeps running elsewhere" xs-01 "$(pool 'd.vms["db-01"]')"
 check "  the pool's last step does not count it as still to move" "no VMs to migrate back" "$(field 'd.job.steps.find(x=>x.kind==="vms-back"&&!x.host).detail' < $B)"
 check "  web-01 back home after xs-01, once" "xs-01 1" "$(pool 'd.vms["web-01"]') $(grep -c 'Async.VM.pool_migrate \["OpaqueRef:vm-1"' "$FX/calls.log")"

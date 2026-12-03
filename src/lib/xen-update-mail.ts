@@ -1,28 +1,31 @@
 // The mail to the administrators once a XenServer update has ended -- finished,
-// failed or stopped -- so whoever started it need not keep watching. Short:
-// what came of it, the hosts where something did not go through, and what
-// someone should know or do. Every step stays in XenMan, behind the link.
+// failed or stopped -- so whoever started it need not keep watching. The mail
+// is short: the result, the key facts and how many items need attention. The
+// details are in an attached PDF report (lib/pdf.ts): a summary, a table of
+// the hosts, the items requiring attention and the log of every step.
 
 import { sendMail, smtpConfigured } from "./mailer";
 import { adminRecipients } from "./os-alerts";
 import { hardNote, type Job, type JobStep } from "./xen-update-jobs";
 import { formatDateTime } from "./date-format";
 import { serverDateFormat } from "./display-settings";
+import { PdfReport, type Rgb } from "./pdf";
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
-const OUTCOME: Partial<Record<Job["state"], string>> = {
-  done: "finished",
-  failed: "failed",
-  stopped: "was stopped",
-};
+type Tone = "ok" | "warn" | "bad";
 
-const MARK: Record<JobStep["state"], string> = { done: "✓", failed: "✗", skipped: "–", running: "…", todo: "·" };
+const TONE: Record<Tone, { ink: string; fill: string; pdfInk: Rgb; pdfFill: Rgb }> = {
+  ok: { ink: "#15803d", fill: "#dcfce7", pdfInk: [21, 128, 61], pdfFill: [220, 252, 231] },
+  warn: { ink: "#b45309", fill: "#fef3c7", pdfInk: [180, 83, 9], pdfFill: [254, 243, 199] },
+  bad: { ink: "#b91c1c", fill: "#fee2e2", pdfInk: [185, 28, 28], pdfFill: [254, 226, 226] },
+};
 
 function duration(job: Job): string {
   const ms = Date.parse(job.finishedAt ?? "") - Date.parse(job.createdAt);
   if (!Number.isFinite(ms) || ms < 0) return "";
   const min = Math.round(ms / 60_000);
+  if (min < 1) return "under 1 min";
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
 }
 
@@ -39,14 +42,13 @@ function groups(job: Job): { name: string; host: boolean; steps: JobStep[] }[] {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const updatesOf = (steps: JobStep[]) => Number(/(\d+) update/.exec(steps.find((s) => s.kind === "apply")?.label ?? "")?.[1] ?? 0);
 
 /** One line for the hosts that went through: how many, with how many updates, restarted or not. */
 function summary(job: Job, hosts: { name: string; steps: JobStep[] }[], ok: { name: string; steps: JobStep[] }[]): string {
   if (!hosts.length) return "";
   if (!ok.length) return `No host was updated (of ${hosts.length}).`;
-  const counts = new Set(
-    ok.map((g) => Number(/(\d+) update/.exec(g.steps.find((s) => s.kind === "apply")?.label ?? "")?.[1] ?? 0)).filter((n) => n > 0),
-  );
+  const counts = new Set(ok.map((g) => updatesOf(g.steps)).filter((n) => n > 0));
   const each = counts.size === 1 ? [...counts][0] : null;
   const restarted = ok.filter((g) => g.steps.some((s) => s.kind === "reboot" && s.state === "done")).length;
   const back = job.steps.some((s) => s.kind === "vms-back" && s.state === "done");
@@ -55,7 +57,7 @@ function summary(job: Job, hosts: { name: string; steps: JobStep[] }[], ok: { na
     `${who} updated`,
     each ? ` (${hosts.length === 1 ? plural(each, "update") : `${plural(each, "update")} each`})` : "",
     restarted === ok.length ? ", restarted" : restarted ? `, ${restarted} restarted` : "",
-    back ? "; VMs moved back" : "",
+    back ? ". VMs moved back" : "",
     ".",
   ].join("");
 }
@@ -70,7 +72,7 @@ function toNote(job: Job): string[] {
     out.push(
       `Without VM Tools, so shut down and started again on another host (a short outage each): ${noTools.map((x) => x.name).join(", ")}.` +
         (hard.length === noTools.length
-          ? " None shut down by itself; all were switched off the hard way."
+          ? " None shut down by itself. All were switched off the hard way."
           : hard.length
             ? ` Switched off the hard way, as they did not shut down by themselves: ${hard.map((x) => x.name).join(", ")}.`
             : ""),
@@ -84,60 +86,148 @@ function toNote(job: Job): string[] {
   return [...out, ...job.notes.slice(job.planNotes ?? 0).filter((n) => !said.has(n))];
 }
 
-export function jobMail(job: Job): { subject: string; text: string; html: string } {
-  const outcome = OUTCOME[job.state] ?? job.state;
-  const subject = `XenMan: update of pool ${job.poolName} ${outcome}`;
-  // In the date format set under Settings, in the appliance's time zone.
-  const fmt = serverDateFormat();
-  const when = `Started by ${job.by} on ${formatDateTime(job.createdAt, fmt)}${
-    job.finishedAt ? `, ended ${formatDateTime(job.finishedAt, fmt)} (${duration(job)})` : ""
-  }.`;
-  const head =
-    job.state === "stopped" && job.stopRequested
-      ? `The update of pool ${job.poolName} was stopped by ${job.stopRequested.by}.`
-      : `The update of pool ${job.poolName} ${outcome}.`;
+interface Outcome {
+  /** "Completed", "Completed with warnings", "Failed", ... */
+  status: string;
+  tone: Tone;
+  attention: string[];
+}
 
+function outcome(job: Job): Outcome {
+  const attention = [...(job.error ? [job.error] : []), ...toNote(job)];
+  const open = job.steps.some((s) => s.state === "failed" || s.state === "skipped");
+  if (job.state === "done") {
+    return attention.length || open ? { status: "Completed with warnings", tone: "warn", attention } : { status: "Completed", tone: "ok", attention };
+  }
+  if (job.state === "stopped") return { status: "Stopped", tone: "warn", attention };
+  if (job.state === "interrupted") return { status: "Interrupted", tone: "bad", attention };
+  return { status: "Failed", tone: "bad", attention };
+}
+
+const STEP_STATE: Record<JobStep["state"], string> = { done: "Done", failed: "Failed", skipped: "Skipped", running: "Running", todo: "Not run" };
+
+function facts(job: Job, o: Outcome): [string, string][] {
+  const fmt = serverDateFormat();
   const all = groups(job);
   const hosts = all.filter((g) => g.host);
   const ok = hosts.filter((g) => g.steps.every((s) => s.state === "done"));
-  // Only where something did not go through, with only those steps.
-  const open = all.filter((g) => g.steps.some((s) => s.state !== "done")).map((g) => ({ ...g, steps: g.steps.filter((s) => s.state !== "done") }));
-  const line = summary(job, hosts, ok);
-  const notes = toNote(job);
+  return [
+    ["Pool", job.poolName],
+    ["Started by", job.by],
+    ["Started", formatDateTime(job.createdAt, fmt, { seconds: false })],
+    ...(job.finishedAt ? ([["Ended", `${formatDateTime(job.finishedAt, fmt, { seconds: false })}${duration(job) ? ` (${duration(job)})` : ""}`]] as [string, string][]) : []),
+    ...(job.stopRequested ? ([["Stopped by", job.stopRequested.by]] as [string, string][]) : []),
+    ...(hosts.length ? ([["Hosts", summary(job, hosts, ok)]] as [string, string][]) : []),
+    ["Attention", o.attention.length ? `${plural(o.attention.length, "item")}, see the attached report` : "None"],
+  ];
+}
 
+const fileDate = (iso: string) => (iso || new Date().toISOString()).slice(0, 10);
+const fileSafe = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "pool";
+
+/** The PDF report of an ended update. */
+export function updateReport(job: Job): { filename: string; content: Buffer } {
+  const o = outcome(job);
+  const fmt = serverDateFormat();
+  const doc = new PdfReport({
+    title: `XenMan · XenServer update report · ${job.poolName}`,
+    footer: `Created ${formatDateTime(new Date().toISOString(), fmt, { seconds: false })} by XenMan`,
+  });
+  const t = TONE[o.tone];
+  doc.banner(`Update ${o.status.toLowerCase()}`, `Pool ${job.poolName}`, t.pdfFill, t.pdfInk);
+
+  doc.heading("Summary");
+  doc.keyValues(facts(job, o).map(([k, v]) => (k === "Attention" ? [k, o.attention.length ? plural(o.attention.length, "item") : "None"] : [k, v])));
+
+  const hosts = groups(job).filter((g) => g.host);
+  if (hosts.length) {
+    doc.heading("Hosts");
+    doc.table(
+      [
+        { header: "Host", width: 4 },
+        { header: "Updates", width: 1.4, align: "right" },
+        { header: "Restarted", width: 1.6 },
+        { header: "Result", width: 2.4 },
+      ],
+      hosts.map((g) => {
+        const failed = g.steps.some((s) => s.state === "failed");
+        const skipped = g.steps.some((s) => s.state === "skipped" || s.state === "todo");
+        const n = updatesOf(g.steps);
+        return {
+          cells: [
+            g.name,
+            n ? String(n) : "-",
+            g.steps.some((s) => s.kind === "reboot" && s.state === "done") ? "Yes" : "No",
+            failed ? "Failed" : skipped ? "Not completed" : "Updated",
+          ],
+          color: failed ? TONE.bad.pdfInk : skipped ? TONE.warn.pdfInk : TONE.ok.pdfInk,
+        };
+      }),
+    );
+  }
+
+  doc.heading("Items requiring attention");
+  if (o.attention.length) for (const a of o.attention) doc.bullet(a);
+  else doc.paragraph("None.", { color: [113, 113, 122] });
+
+  doc.heading("Step log");
+  for (const g of groups(job)) {
+    doc.paragraph(g.name, { size: 10, bold: true, gap: 2 });
+    doc.table(
+      [
+        { header: "Started", width: 2.2 },
+        { header: "Step", width: 3.8 },
+        { header: "Details", width: 3.7 },
+        { header: "Result", width: 1.3 },
+      ],
+      g.steps.map((s) => ({
+        cells: [s.startedAt ? formatDateTime(s.startedAt, fmt, { seconds: false }) : "", s.label, s.detail ?? "", STEP_STATE[s.state]],
+        color: s.state === "failed" ? TONE.bad.pdfInk : s.state === "done" ? TONE.ok.pdfInk : TONE.warn.pdfInk,
+      })),
+    );
+  }
+  if (job.link) doc.paragraph(`Every step in XenMan: ${job.link}`, { size: 9, color: [113, 113, 122] });
+
+  return { filename: `XenMan-Update-Report_${fileSafe(job.poolName)}_${fileDate(job.finishedAt ?? job.createdAt)}.pdf`, content: doc.render() };
+}
+
+/** A short mail in a fixed layout: a title with its status, key facts, a button. */
+function layout(title: string, tone: Tone, status: string, rows: [string, string][], button?: { href: string; label: string }, note?: string): string {
+  const t = TONE[tone];
+  return `<div style="background:#f4f4f5;padding:24px 12px;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#18181b">
+<table role="presentation" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;margin:0 auto;background:#ffffff;border:1px solid #e4e4e7;border-radius:6px;border-collapse:separate">
+<tr><td style="padding:20px 24px;border-bottom:1px solid #e4e4e7">
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%"><tr>
+<td style="font-size:17px;font-weight:600">${esc(title)}</td>
+<td align="right"><span style="display:inline-block;padding:3px 10px;border-radius:999px;background:${t.fill};color:${t.ink};font-size:12px;font-weight:600;white-space:nowrap">${esc(status)}</span></td>
+</tr></table></td></tr>
+<tr><td style="padding:16px 24px">
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="font-size:14px">
+${rows.map(([k, v]) => `<tr><td style="padding:5px 12px 5px 0;color:#71717a;white-space:nowrap;vertical-align:top;width:110px">${esc(k)}</td><td style="padding:5px 0">${esc(v)}</td></tr>`).join("\n")}
+</table>
+${note ? `<p style="margin:14px 0 0;font-size:14px">${esc(note)}</p>` : ""}
+${button ? `<p style="margin:20px 0 4px"><a href="${esc(button.href)}" style="display:inline-block;background:#1d6576;color:#ffffff;text-decoration:none;padding:9px 16px;border-radius:6px;font-size:14px;font-weight:600">${esc(button.label)}</a></p>` : ""}
+</td></tr>
+<tr><td style="padding:12px 24px;border-top:1px solid #e4e4e7;font-size:12px;color:#a1a1aa">Sent by XenMan</td></tr>
+</table></div>`;
+}
+
+export function jobMail(job: Job): { subject: string; text: string; html: string; attachments: { filename: string; content: Buffer; contentType: string }[] } {
+  const o = outcome(job);
+  const title = `XenServer update ${o.status.toLowerCase()}`;
+  const subject = `XenMan: XenServer update of pool ${job.poolName} ${o.status.toLowerCase()}`;
+  const rows = facts(job, o);
+  const report = updateReport(job);
   const text = [
-    head,
-    when,
+    `${title}`,
     "",
-    ...(line ? [line, ""] : []),
-    ...open.flatMap((g) => [g.name, ...g.steps.map((s) => `  ${MARK[s.state]} ${s.label}${s.detail ? ` — ${s.detail}` : ""}`), ""]),
-    ...(job.error ? [`Error: ${job.error}`, ""] : []),
-    ...(notes.length ? ["To note:", ...notes.map((n) => `  - ${n}`), ""] : []),
-    ...(job.link ? [`Every step in XenMan: ${job.link}`] : []),
+    ...rows.map(([k, v]) => `${k.padEnd(12)} ${v}`),
+    "",
+    `The report is attached: ${report.filename}`,
+    ...(job.link ? [`Open in XenMan: ${job.link}`] : []),
   ].join("\n");
-
-  const color = job.state === "done" ? "#15803d" : job.state === "failed" ? "#b91c1c" : "#b45309";
-  const html = `<div style="font-family:system-ui,sans-serif;font-size:14px;color:#18181b">
-<p style="font-size:16px;font-weight:600;color:${color};margin:0 0 4px">${esc(head)}</p>
-<p style="color:#71717a;margin:0 0 16px">${esc(when)}</p>
-${line ? `<p style="margin:0 0 12px">${esc(line)}</p>` : ""}
-${open
-  .map(
-    (g) => `<p style="font-weight:600;margin:12px 0 4px">${esc(g.name)}</p><ul style="list-style:none;padding-left:0;margin:0">${g.steps
-      .map(
-        (s) =>
-          `<li style="margin:2px 0;color:${s.state === "failed" ? "#b91c1c" : "#71717a"}">${MARK[s.state]} ${esc(s.label)}${
-            s.detail ? `<span style="color:#71717a"> — ${esc(s.detail)}</span>` : ""
-          }</li>`,
-      )
-      .join("")}</ul>`,
-  )
-  .join("\n")}
-${job.error ? `<p style="margin:16px 0 0;padding:8px;border:1px solid #fecaca;background:#fef2f2">${esc(job.error)}</p>` : ""}
-${notes.length ? `<p style="font-weight:600;margin:16px 0 4px">To note</p><ul style="margin:0">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
-${job.link ? `<p style="margin:16px 0 0"><a href="${esc(job.link)}">Every step in XenMan</a></p>` : ""}
-</div>`;
-  return { subject, text, html };
+  const html = layout(title, o.tone, o.status, rows, job.link ? { href: job.link, label: "Open in XenMan" } : undefined);
+  return { subject, text, html, attachments: [{ filename: report.filename, content: report.content, contentType: "application/pdf" }] };
 }
 
 /**
@@ -146,24 +236,26 @@ ${job.link ? `<p style="margin:16px 0 0"><a href="${esc(job.link)}">Every step i
  */
 export function attentionMail(job: Job): { subject: string; text: string; html: string } {
   const a = job.attention!;
-  const subject = `XenMan: attention needed — update of pool ${job.poolName} paused`;
-  const head = `The update of pool ${job.poolName} is paused and waits for an administrator.`;
-  const since = `Since ${formatDateTime(a.since, serverDateFormat())}; started by ${job.by}.`;
-  const what =
-    `In XenMan, the update offers "Restart the coordinator's toolstack and continue": it restarts the toolstack of ${a.coordinatorName} ` +
-    "and goes on with the update. Or stop the update there.";
-  const text = [head, since, "", a.reason, "", what, ...(job.link ? ["", `The update in XenMan: ${job.link}`] : [])].join("\n");
-  const html = `<div style="font-family:system-ui,sans-serif;font-size:14px;color:#18181b">
-<p style="font-size:16px;font-weight:600;color:#b45309;margin:0 0 4px">${esc(head)}</p>
-<p style="color:#71717a;margin:0 0 16px">${esc(since)}</p>
-<p style="margin:0 0 12px">${esc(a.reason)}</p>
-<p style="margin:0 0 12px">${esc(what)}</p>
-${job.link ? `<p style="margin:16px 0 0"><a href="${esc(job.link)}">The update in XenMan</a></p>` : ""}
-</div>`;
+  const subject = `XenMan: action required, update of pool ${job.poolName} paused`;
+  const title = "XenServer update paused";
+  const rows: [string, string][] = [
+    ["Pool", job.poolName],
+    ["Started by", job.by],
+    ["Paused since", formatDateTime(a.since, serverDateFormat(), { seconds: false })],
+    ["Reason", a.reason],
+    ["Action", `Restart the toolstack of ${a.coordinatorName} and continue, or stop the update.`],
+  ];
+  const text = [title, "", ...rows.map(([k, v]) => `${k.padEnd(13)} ${v}`), ...(job.link ? ["", `Open in XenMan: ${job.link}`] : [])].join("\n");
+  const html = layout(title, "warn", "Action required", rows, job.link ? { href: job.link, label: "Open in XenMan" } : undefined);
   return { subject, text, html };
 }
 
-async function send(mail: { subject: string; text: string; html: string }): Promise<{ sent: boolean; detail: string }> {
+async function send(mail: {
+  subject: string;
+  text: string;
+  html: string;
+  attachments?: { filename: string; content: Buffer; contentType: string }[];
+}): Promise<{ sent: boolean; detail: string }> {
   const to = adminRecipients();
   if (!smtpConfigured()) return { sent: false, detail: "not sent: no mail server is set up" };
   if (!to.length) return { sent: false, detail: "not sent: no administrator has an email address" };

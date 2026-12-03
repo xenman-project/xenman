@@ -384,6 +384,8 @@ export function friendlyXapiError(err: unknown): string {
     OTHER_OPERATION_IN_PROGRESS: "Another operation is running on the pool — try again in a moment.",
     SESSION_AUTHENTICATION_FAILED: "The stored credentials for this pool were rejected.",
     RBAC_PERMISSION_DENIED: "The stored account lacks the permission for this (pool-admin is needed).",
+    VM_HAS_PCI_ATTACHED: "A PCI device is passed through to the VM, so it cannot be migrated.",
+    VM_MISSING_PV_DRIVERS: "The VM has no VM Tools, so it cannot be migrated live.",
   };
   // XenServer says which object is busy and with what: [class, ref, operation, task].
   if (code === "OTHER_OPERATION_IN_PROGRESS" && err instanceof XenApiError && err.data && err.data.length >= 3) {
@@ -392,8 +394,13 @@ export function friendlyXapiError(err: unknown): string {
     return `${what} is busy (${op}) — try again in a moment.`;
   }
   if (known[code]) return known[code];
-  const data = err instanceof XenApiError && err.data?.length ? ` (${err.data.map(String).join(", ")})` : "";
-  return `${code}${data}`;
+  // VM_BAD_POWER_STATE: [vm, expected, actual] -- what the VM was instead.
+  if (code === "VM_BAD_POWER_STATE" && err instanceof XenApiError && err.data && err.data.length >= 3) {
+    return `The VM was ${String(err.data[2]).toLowerCase()}.`;
+  }
+  // Anything else as XenServer said it, without object references nobody can read.
+  const said = err instanceof XenApiError ? (err.data ?? []).map(String).filter((d) => d && !d.startsWith("OpaqueRef:")) : [];
+  return `${code}${said.length ? ` (${said.join(", ")})` : ""}`;
 }
 
 /** Reads the update state of a pool without changing anything. */
