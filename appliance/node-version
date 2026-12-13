@@ -6,5 +6,5 @@
 # The digest is the tarball's line in
 # https://nodejs.org/dist/v<version>/SHASUMS256.txt. A download that does not
 # match is built into nothing.
-NODE_VERSION=24.23.0
-NODE_SHA256=2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369
+NODE_VERSION=24.24.0
+NODE_SHA256=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
