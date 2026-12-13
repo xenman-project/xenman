@@ -4,6 +4,11 @@ All notable changes to XenMan. Each release on GitHub takes its notes from the
 section of its version here; a release candidate (`v1.2.3-rc.1`) from the
 section of the version it leads to.
 
+## [1.0.7] - 2026-12-13
+
+### Changed
+- **Node.js 24.24.0** – a security release of Node.js (7 December 2026). XenMan 1.0.6 otherwise unchanged.
+
 ## [1.0.6] - 2026-12-03
 
 ### Highlights
