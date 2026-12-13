@@ -4,7 +4,7 @@ All notable changes to XenMan. Each release on GitHub takes its notes from the
 section of its version here; a release candidate (`v1.2.3-rc.1`) from the
 section of the version it leads to.
 
-## [1.0.7] - Unreleased
+## [1.0.8] - Unreleased
 
 ### New
 - **Performance alerts** – CPU, network, disk, memory and storage throughput alerts per VM, host and SR, as in XenCenter, with e-mail notifications per pool.
@@ -12,11 +12,15 @@ section of the version it leads to.
 ### Changed
 - **Update e-mails** – a short summary of the result, with the full report attached as PDF.
 - **Auto-Refresh** – on by default.
-- **Node.js 24.24.0** – a security release of Node.js (7 December 2026).
 
 ### Fixed
 - **VM uptime** – shown again right after a VM restarts, without reloading the page.
 - **Auto-Refresh setting** – kept for each user after signing in again.
+
+## [1.0.7] - 2026-12-13
+
+### Changed
+- **Node.js 24.24.0** – a security release of Node.js (7 December 2026). XenMan 1.0.6 otherwise unchanged.
 
 ## [1.0.6] - 2026-12-03
 
