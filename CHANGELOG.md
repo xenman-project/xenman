@@ -11,9 +11,11 @@ section of the version it leads to.
 
 ### Changed
 - **Update e-mails** – a short summary of the result, with the full report attached as PDF.
+- **Auto-Refresh** – on by default.
 
 ### Fixed
 - **VM uptime** – shown again right after a VM restarts, without reloading the page.
+- **Auto-Refresh setting** – kept for each user after signing in again.
 
 ## [1.0.6] - 2026-12-03
 

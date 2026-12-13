@@ -1,6 +1,7 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 
 type Theme = "light" | "dark" | "system";
 export type SidebarView = "hosts-and-vms" | "hosts-only" | "vms-only" | "folder-view" | "folder-only";
@@ -36,7 +37,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [sidebarView, setSidebarViewState] = useState<SidebarView>("hosts-and-vms");
   const [sidebarLayout, setSidebarLayoutState] = useState<SidebarLayout>("flat");
   const [searchMode, setSearchModeState] = useState<SearchMode>("dropdown");
-  const [eventPolling, setEventPollingState] = useState(false);
+  // On unless the user switched it off (kept per user on the server).
+  const [eventPolling, setEventPollingState] = useState(true);
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -56,21 +58,42 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     if (storedSearchMode && VALID_SEARCH_MODES.includes(storedSearchMode)) {
       setSearchModeState(storedSearchMode);
     }
-    // Load autoRefresh from server; fall back to localStorage while request is in flight
+    // The browser's copy while the user's own setting is fetched (below).
     const storedEventPolling = localStorage.getItem(EVENT_POLLING_KEY);
     if (storedEventPolling !== null) {
       setEventPollingState(storedEventPolling !== "false");
     }
+    setMounted(true);
+  }, []);
+
+  // The user's Auto-Refresh setting, kept on the server. This provider is
+  // mounted on the sign-in page already, where there is no user yet, and stays
+  // mounted when the sign-in moves on to the app -- so it is fetched on each
+  // page change until a signed-in user's answer came, and again after a sign-out.
+  const pathname = usePathname();
+  const settingsLoaded = useRef(false);
+  useEffect(() => {
+    if (/^\/(login|signed-out)(\/|$)/.test(pathname ?? "")) {
+      settingsLoaded.current = false;
+      return;
+    }
+    if (settingsLoaded.current) return;
+    let cancelled = false;
     fetch("/api/auth/settings")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data && typeof data.autoRefresh === "boolean") {
-          setEventPollingState(data.autoRefresh);
-        }
+        if (cancelled || !data) return;
+        settingsLoaded.current = true;
+        // Never set by this user: on.
+        const enabled = typeof data.autoRefresh === "boolean" ? data.autoRefresh : true;
+        setEventPollingState(enabled);
+        localStorage.setItem(EVENT_POLLING_KEY, String(enabled));
       })
       .catch(() => {});
-    setMounted(true);
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [pathname]);
 
   useEffect(() => {
     if (!mounted) return;

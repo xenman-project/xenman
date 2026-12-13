@@ -3722,8 +3722,8 @@ async function dispatch(request: NextRequest) {
 
 
       case "alerts_fetch": {
-        // Fallback for clients with the event loop switched off (autoRefresh is
-        // off by default), so the bell still updates without a full refresh.
+        // Fallback for clients with the event loop switched off (Auto-Refresh
+        // turned off), so the bell still updates without a full refresh.
         const { alerts, poolTasks } = await fetchAlertsAndTasks(host, port, useSsl, sessionRef);
         const bound = lookupSession(sessionRef);
         if (bound) recordAlertsAndTasks(bound.hostId, alerts, poolTasks);
