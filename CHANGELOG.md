@@ -12,6 +12,9 @@ section of the version it leads to.
 ### Changed
 - **Update e-mails** – a short summary of the result, with the full report attached as PDF.
 
+### Fixed
+- **VM uptime** – shown again right after a VM restarts, without reloading the page.
+
 ## [1.0.6] - 2026-12-03
 
 ### Highlights

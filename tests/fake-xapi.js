@@ -2260,6 +2260,24 @@ const server = (TLS ? https.createServer.bind(null, TLS) : http.createServer)((r
     let msg; try { msg = JSON.parse(body); } catch { res.writeHead(400); return res.end(); }
     // events-tick (with sr-model): event.from answers every second with NFS-Storage
     // changed, as a busy pool keeps sending -- the browser's pool data changes all the time.
+    // vm-restart-events: web-01 restarts. The first poll brings its VM record
+    // (no start time in it, as XAPI sends it) and its VM_metrics with the new
+    // start time -- twice, the second for memory only; the next poll the
+    // VM_metrics again, still the same start time; then nothing.
+    if (msg.method === "event.from" && flag("vm-restart-events")) {
+      const token = (msg.params || [])[2];
+      st.vmEvt = token ? (st.vmEvt || 0) + 1 : 0;
+      const vmm = (memory, start) => ({ id: "m", timestamp: "0", class: "VM_metrics", operation: "mod", ref: "OpaqueRef:vmm-1", snapshot: { memory_actual: String(memory), start_time: start } });
+      const vm1 = { id: "v", timestamp: "0", class: "VM", operation: "mod", ref: "OpaqueRef:vm-1",
+        snapshot: { uuid: "vm-1-uuid", name_label: "web-01", power_state: "Running", metrics: "OpaqueRef:vmm-1", resident_on: H1,
+          is_a_template: false, is_a_snapshot: false, is_control_domain: false, VCPUs_max: "2", VCPUs_at_startup: "2" } };
+      const events = st.vmEvt === 1 ? [vm1, vmm(4294967296, "20261213T09:00:00Z"), vmm(4194304000, "20261213T09:00:00Z")]
+        : st.vmEvt === 2 ? [vmm(4100000000, "20261213T09:00:00Z")] : [];
+      return setTimeout(() => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { events, token: String(st.vmEvt + 1), valid_ref_counts: {} } }));
+      }, events.length || !token ? 0 : 500);
+    }
     if (msg.method === "event.from" && flag("events-tick") && flag("sr-model")) {
       const s = srState();
       const ref = "OpaqueRef:sr-nfs";

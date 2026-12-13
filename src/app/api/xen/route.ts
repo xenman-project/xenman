@@ -215,8 +215,14 @@ function parseSingleVm(ref: string, r: Record<string, unknown>, vmMetrics?: Reco
     platform: (r.platform as Record<string, string>) || {},
     hvmBootParams: (r.HVM_boot_params as Record<string, string>) || {},
     VTPMs: (r.VTPMs as string[]) || [],
-    ...(startTime && startTime !== "19700101T00:00:00Z" ? { startTime } : {}),
+    ...(typeof metricsRef === "string" ? { metrics: metricsRef } : {}),
+    ...(validStartTime(startTime) ? { startTime } : {}),
   };
+}
+
+/** VM_metrics.start_time, unless it is the epoch XAPI reports for a VM that never ran. */
+function validStartTime(t: unknown): t is string {
+  return typeof t === "string" && t !== "" && t !== "19700101T00:00:00Z";
 }
 
 function parseSingleHost(ref: string, r: Record<string, unknown>): XenHostRecord {
@@ -652,8 +658,28 @@ function alertPayload(alerts: XenAlert[]): { alerts: XenAlert[]; alertTotal: num
 // ── Event parsing: convert raw XAPI events to typed ParsedXenEvent[] ──
 
 const TRACKED_CLASSES = new Set([
-  "vm", "host", "pool", "sr", "network", "pif", "host_metrics", "message", "task",
+  "vm", "host", "pool", "sr", "network", "pif", "host_metrics", "vm_metrics", "message", "task",
 ]);
+
+/**
+ * VM_metrics change for more than the start time (memory, for one). Only a
+ * start time that changed goes on to the browser, as every event forwarded
+ * rebuilds its pool state. Per session: what each browser was last told.
+ */
+const gm = globalThis as unknown as { _xenVmStartTimes?: Map<string, Map<string, string>> };
+const sentStartTimes = (gm._xenVmStartTimes ??= new Map());
+
+function newStartTimesOnly(sessionKey: string, events: ParsedXenEvent[]): ParsedXenEvent[] {
+  let seen = sentStartTimes.get(sessionKey);
+  if (!seen) sentStartTimes.set(sessionKey, (seen = new Map()));
+  return events.filter((e) => {
+    if (e.class !== "vm_metrics") return true;
+    const now = e.data.startTime ?? "";
+    if (seen!.get(e.ref) === now) return false;
+    seen!.set(e.ref, now);
+    return true;
+  });
+}
 
 function parseXenEvents(rawEvents: XenRawEvent[]): ParsedXenEvent[] {
   const parsed: ParsedXenEvent[] = [];
@@ -662,7 +688,7 @@ function parseXenEvents(rawEvents: XenRawEvent[]): ParsedXenEvent[] {
     if (!TRACKED_CLASSES.has(cls)) continue;
 
     if (evt.operation === "del") {
-      if (cls === "host_metrics") continue; // host_metrics del is not useful
+      if (cls === "host_metrics" || cls === "vm_metrics") continue; // a metrics del is not useful
       parsed.push({
         class: cls as "vm" | "host" | "pool" | "sr" | "network" | "pif" | "message" | "task",
         operation: "del",
@@ -710,6 +736,13 @@ function parseXenEvents(rawEvents: XenRawEvent[]): ParsedXenEvent[] {
           },
         });
         break;
+      // A VM's start time lives in its VM_metrics, which XAPI updates on its own
+      // when the VM starts -- the VM's own event does not carry it.
+      case "vm_metrics": {
+        const st = evt.snapshot.start_time;
+        parsed.push({ class: "vm_metrics", operation: "mod", ref: evt.ref, data: validStartTime(st) ? { startTime: st } : {} });
+        break;
+      }
       case "message":
         parsed.push({ class: "message", operation: evt.operation, ref: evt.ref, data: parseSingleMessage(evt.ref, evt.snapshot) });
         break;
@@ -1218,6 +1251,7 @@ async function dispatch(request: NextRequest) {
         // The pump notices a removed session on its own, but only after its
         // current event.from returns. Stopping it here closes that gap.
         stopPump(sessionRef);
+        sentStartTimes.delete(sessionRef);
         return NextResponse.json({ success: true });
       }
 
@@ -3524,6 +3558,8 @@ async function dispatch(request: NextRequest) {
       }
 
       case "event_register": {
+        // A fresh loop starts from fresh state: what this browser was told is reset.
+        sentStartTimes.delete(sessionRef);
         // Get initial event token (discard events — state is fresh from connect/refresh)
         // Use short timeout (0.001s): we only need the token, not the events.
         // With empty token, event.from returns immediately regardless of timeout.
@@ -3572,7 +3608,7 @@ async function dispatch(request: NextRequest) {
           // rebuild the connection state (and re-render every useXen() consumer,
           // the 2000-line sidebar included) many times a second for data no view
           // reads. The history view gets tasks from the store instead.
-          const clientEvents = events.filter((e) => e.class !== "task");
+          const clientEvents = newStartTimesOnly(sessionRef, events.filter((e) => e.class !== "task"));
 
           return NextResponse.json({ token: newToken, events: clientEvents });
         } catch (err) {
@@ -3675,7 +3711,7 @@ async function dispatch(request: NextRequest) {
           );
 
           // Tasks stay on the server -- see event_poll above.
-          const clientEvents = events.filter((e) => e.class !== "task");
+          const clientEvents = newStartTimesOnly(spec.sessionRef, events.filter((e) => e.class !== "task"));
           if (clientEvents.length > 0) {
             results.push({ index: spec.index, hostId: spec.hostId, events: clientEvents });
           }

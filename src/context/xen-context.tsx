@@ -333,7 +333,15 @@ function reducer(state: AppState, action: Action): AppState {
         switch (evt.class) {
           case "vm":
             if (evt.operation === "del") { delete vms[evt.ref]; }
-            else { vms[evt.ref] = evt.data; }
+            else {
+              // The VM's event carries no start time (that is in its
+              // VM_metrics, see below): the one known is kept.
+              const existing = vms[evt.ref];
+              vms[evt.ref] =
+                existing?.startTime && !evt.data.startTime && existing.metrics === evt.data.metrics
+                  ? { ...evt.data, startTime: existing.startTime }
+                  : evt.data;
+            }
             break;
           case "host":
             if (evt.operation === "del") { delete hostRecords[evt.ref]; }
@@ -368,6 +376,19 @@ function reducer(state: AppState, action: Action): AppState {
                 hostRecords[hRef] = { ...h, memoryTotal: evt.data.memoryTotal, memoryFree: evt.data.memoryFree };
                 break;
               }
+            }
+            break;
+          }
+          case "vm_metrics": {
+            // A VM started or restarted: its new start time, for Uptime.
+            for (const [vRef, v] of Object.entries(vms)) {
+              if (v.metrics !== evt.ref) continue;
+              if (v.startTime !== evt.data.startTime) {
+                const { startTime: _old, ...rest } = v;
+                void _old;
+                vms[vRef] = evt.data.startTime ? { ...rest, startTime: evt.data.startTime } : rest;
+              }
+              break;
             }
             break;
           }

@@ -60,6 +60,8 @@ export interface XenVM {
   platform: Record<string, string>;
   hvmBootParams: Record<string, string>;
   VTPMs: string[];
+  /** VM_metrics ref: its events carry the start time. */
+  metrics?: string;
   startTime?: string;
 }
 
@@ -279,6 +281,7 @@ export type ParsedXenEvent =
   | { class: "pif"; operation: "add" | "mod"; ref: string; data: XenPIFRecord }
   | { class: "pif"; operation: "del"; ref: string }
   | { class: "host_metrics"; operation: "mod"; ref: string; data: { memoryTotal: number; memoryFree: number } }
+  | { class: "vm_metrics"; operation: "mod"; ref: string; data: { startTime?: string } }
   | { class: "message"; operation: "add" | "mod"; ref: string; data: XenAlert }
   | { class: "message"; operation: "del"; ref: string }
   | { class: "task"; operation: "add" | "mod"; ref: string; data: XenPoolTask }

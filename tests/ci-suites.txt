@@ -42,3 +42,4 @@ os-schedule
 policy
 request
 perfmon
+vm-uptime
