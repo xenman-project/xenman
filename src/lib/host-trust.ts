@@ -22,7 +22,7 @@ import crypto from "crypto";
 import tls, { type PeerCertificate } from "tls";
 import { writeFileAtomic } from "./atomic-write";
 import { audit } from "./audit";
-import { loadHostsFromDisk } from "./host-storage";
+import { configuredHostIds, loadHostsFromDisk } from "./host-storage";
 
 const DATA_DIR = process.env.DATA_DIR || "/app/data";
 const FILE = path.join(DATA_DIR, "host-trust.json");
@@ -280,6 +280,9 @@ export function checkCertificate(poolId: string, address: string, cert: PeerCert
 }
 
 function reportMismatch(poolId: string, m: CertMismatch) {
+  // A pool removed meanwhile, its sessions still logging out: refused all
+  // the same, but nothing to review any more.
+  if (!configuredHostIds().has(poolId)) return;
   const before = poolTrust(poolId);
   const same = before.mismatch?.fingerprint === m.fingerprint && before.mismatch.address === m.address;
   const mailDue = !before.lastMail || Date.now() - Date.parse(before.lastMail) > MAIL_EVERY_MS;

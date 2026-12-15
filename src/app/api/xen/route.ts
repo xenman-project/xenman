@@ -1067,7 +1067,8 @@ async function dispatch(request: NextRequest) {
       // The pool must still be one XenMan manages: removing it ends its
       // sessions, and this holds even if that cleanup was missed (GHSA-qq74-xxpg-h793).
       if (!configuredHostIds().has(bound.hostId)) {
-        removeSession(sessionRef);
+        // Not logged out at the pool: its certificates are no longer trusted.
+        removeSession(sessionRef, false);
         return NextResponse.json({ error: "Session expired, please reconnect" }, { status: 401 });
       }
       host = bound.address;

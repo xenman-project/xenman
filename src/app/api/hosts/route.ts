@@ -211,12 +211,13 @@ export async function POST(request: NextRequest) {
         const removed = hosts.find((h) => h.id === hostId);
         const filtered = hosts.filter((h) => h.id !== hostId);
         saveHostsToDisk(filtered);
-        forgetPool(hostId);
         // Every session on it ends, everyone's, and so do its kept-alive
         // connections: nobody keeps working on a pool XenMan no longer
-        // manages (GHSA-qq74-xxpg-h793).
-        const ended = removeSessionsForHost(hostId);
+        // manages (GHSA-qq74-xxpg-h793). Logged out at the pool while its
+        // certificates are still trusted, forgotten after.
+        const ended = await removeSessionsForHost(hostId);
         resetPoolConnections(hostId);
+        forgetPool(hostId);
         auditRequest(request, {
           category: "config",
           action: "host_removed",

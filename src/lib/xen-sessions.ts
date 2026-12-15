@@ -69,14 +69,17 @@ if (!g._xenSessionHandles) g._xenSessionHandles = new Map();
 const sessions = g._xenSessions;
 const handles = g._xenSessionHandles;
 
-/** Forgets the binding and ends the XAPI session at the pool, in the background. */
-function drop(ref: string, logoutAtPool = true) {
+/**
+ * Forgets the binding and ends the XAPI session at the pool, in the
+ * background. The promise says when the logout is over, for whoever must wait.
+ */
+function drop(ref: string, logoutAtPool = true): Promise<void> {
   const entry = sessions.get(ref);
-  if (!entry) return;
+  if (!entry) return Promise.resolve();
   sessions.delete(ref);
   handles.delete(entry.handle);
-  if (!logoutAtPool) return;
-  void withPool(entry.hostId, () => logout(entry.address, entry.port, entry.useSsl, ref)).catch(() => {
+  if (!logoutAtPool) return Promise.resolve();
+  return withPool(entry.hostId, () => logout(entry.address, entry.port, entry.useSsl, ref)).catch(() => {
     // gone already, or the pool is not reachable: XAPI ends idle sessions itself
   });
 }
@@ -152,16 +155,29 @@ export function removeSessionsForActor(actor: string): number {
   return removed;
 }
 
-/** Forget every session on one pool, everyone's — when the pool is removed from XenMan. */
-export function removeSessionsForHost(hostId: string): number {
-  let removed = 0;
+/** How long removing a pool waits for its sessions to be logged out there. */
+const REMOVE_LOGOUT_WAIT_MS = 5000;
+
+/**
+ * Forget every session on one pool, everyone's — when the pool is removed from
+ * XenMan. Resolves once they are logged out at the pool, or after a few
+ * seconds at most: the caller forgets the pool's certificates only then, as a
+ * logout after that would be refused as a changed certificate.
+ */
+export async function removeSessionsForHost(hostId: string): Promise<number> {
+  const logouts: Promise<void>[] = [];
   for (const [ref, entry] of sessions) {
-    if (entry.hostId === hostId) {
-      drop(ref);
-      removed++;
-    }
+    if (entry.hostId === hostId) logouts.push(drop(ref));
   }
-  return removed;
+  if (logouts.length) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(logouts),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, REMOVE_LOGOUT_WAIT_MS); }),
+    ]);
+    clearTimeout(timer);
+  }
+  return logouts.length;
 }
 
 /** Forget a user's sessions on pools no longer granted to them — the others keep running. */
