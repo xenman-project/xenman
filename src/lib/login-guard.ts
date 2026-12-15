@@ -5,7 +5,11 @@
 //
 // Kept in memory: a restart clears it, which an attacker cannot cause from
 // outside. The address is the connection's own (server.js), not a header the
-// client may set.
+// client may set. Nothing a refused request sends is kept: a check only
+// reads, keys have a fixed size (the username is hashed), and the map has a
+// hard limit on every path.
+
+import { createHash } from "node:crypto";
 
 const MIN = 60_000;
 const num = (name: string, fallback: number) => Number(process.env[name]) || fallback;
@@ -18,6 +22,8 @@ const IP_LIMIT = num("XENMAN_LOGIN_IP_LIMIT", 20);
 const IP_BLOCK_MS = num("XENMAN_LOGIN_IP_BLOCK_MS", 15 * MIN);
 /** "Forgot password" sends mail: few per address. */
 const RESET_LIMIT = num("XENMAN_RESET_IP_LIMIT", 5);
+/** Entries kept at most; the oldest go first. */
+const MAX_ENTRIES = num("XENMAN_LOGIN_GUARD_MAX", 10_000);
 
 interface Entry {
   failures: number[];
@@ -29,7 +35,11 @@ const entries: Map<string, Entry> = (g._xenmanLoginGuard ??= new Map<string, Ent
 
 function entry(key: string): Entry {
   let e = entries.get(key);
-  if (!e) entries.set(key, (e = { failures: [], blockedUntil: 0 }));
+  if (!e) {
+    // A Map keeps insertion order: the first key is the oldest.
+    while (entries.size >= MAX_ENTRIES) entries.delete(entries.keys().next().value!);
+    entries.set(key, (e = { failures: [], blockedUntil: 0 }));
+  }
   return e;
 }
 
@@ -41,14 +51,16 @@ function prune(now: number) {
   }
 }
 
-const pairKey = (ip: string, user: string) => `pair:${ip}:${user.trim().toLowerCase()}`;
+const pairKey = (ip: string, user: string) =>
+  `pair:${ip}:${createHash("sha256").update(user.trim().toLowerCase()).digest("base64url")}`;
 const ipKey = (ip: string) => `ip:${ip}`;
 
 /** Milliseconds this login has to wait, or 0. */
 export function loginBlocked(ip: string, user: string): number {
   const now = Date.now();
-  const wait = Math.max(entry(pairKey(ip, user)).blockedUntil, entry(ipKey(ip)).blockedUntil) - now;
-  return wait > 0 ? wait : 0;
+  // Only reads: a refused login must not add anything.
+  const until = Math.max(entries.get(pairKey(ip, user))?.blockedUntil ?? 0, entries.get(ipKey(ip))?.blockedUntil ?? 0);
+  return until > now ? until - now : 0;
 }
 
 /**

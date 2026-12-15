@@ -110,5 +110,14 @@ check "an old handle: expired, the browser connects again" 401 "$(xen admin refr
 read S2 R2 < <(connect admin)
 check "  connecting again: a new handle" "true" "$([[ "$S2" == xs_* && "$S2" != "$S" ]] && echo true || echo "$S2")"
 
+echo "=== The pool removed from XenMan (GHSA-qq74-xxpg-h793) ==="
+code -b /var/tmp/sh-admin -X PUT $B/api/auth/users/op1 $J -d '{"pools":["pool1"]}' >/dev/null
+signin op1 Pass-12345-xm; read OS OR < <(connect op1)
+check "an operator's handle works before" 200 "$(xen op1 refresh "$OS")"
+check "the admin removes the pool" 200 "$(code -b /var/tmp/sh-admin -X POST $B/api/hosts $J -d '{"action":"remove","hostId":"pool1"}')"
+check "  the operator's session ends at the pool" 1 "$(loggedout "$OR")"
+check "  and the handle is dead" 401 "$(xen op1 refresh "$OS")"
+check "  the admin's session as well" "1 401" "$(loggedout "$R2") $(xen admin refresh "$S2")"
+
 echo; echo "$pass passed, $fail failed"
 exit $fail

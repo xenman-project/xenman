@@ -66,6 +66,31 @@ export function loadHostsFromDisk(): XenHost[] {
   return hosts;
 }
 
+const gi = globalThis as unknown as { _xenmanHostIds?: { stamp: string; ids: Set<string> } };
+
+/**
+ * The ids of the configured pools, cheap enough for every request: read
+ * again only when hosts.json changed, nothing decrypted.
+ */
+export function configuredHostIds(): Set<string> {
+  let stamp = "";
+  try {
+    const s = fs.statSync(HOSTS_FILE);
+    stamp = `${s.mtimeMs}:${s.size}`;
+  } catch {
+    return new Set();
+  }
+  if (gi._xenmanHostIds?.stamp === stamp) return gi._xenmanHostIds.ids;
+  let ids = new Set<string>();
+  try {
+    ids = new Set((JSON.parse(fs.readFileSync(HOSTS_FILE, "utf-8")) as XenHost[]).map((h) => h.id));
+  } catch {
+    // unreadable: no pool counts as configured
+  }
+  gi._xenmanHostIds = { stamp, ids };
+  return ids;
+}
+
 export function saveHostsToDisk(hosts: XenHost[]) {
   ensureDataDir();
   const encrypted = hosts.map((host) => {

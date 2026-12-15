@@ -47,6 +47,8 @@ plan() {
   fi
   json=$(node appliance/node-newer.js "$index" "$pinned")
   newest=$(node -pe 'JSON.parse(process.argv[1]).newest || ""' "$json")
+  # A plain version or nothing: it goes into a branch name, a URL and a file.
+  [[ -z "$newest" || "$newest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version from index.json: $newest" >&2; exit 1; }
   security=$(node -pe 'JSON.parse(process.argv[1]).security.join(", ")' "$json")
   out pinned "$pinned"
   if [ -z "$security" ]; then
@@ -76,12 +78,15 @@ plan() {
 
 prepare() {
   : "${MODE:?}" "${BASE:?}" "${NEWEST:?}" "${SECURITY:?}" "${BRANCH:?}"
+  [[ "$NEWEST" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version: $NEWEST" >&2; exit 1; }
   git checkout -q -b "$BRANCH" "$BASE"
   local file="node-v$NEWEST-linux-x64.tar.xz" sha old entry today
   sha=$(curl -sSf -m 30 "https://nodejs.org/dist/v$NEWEST/SHASUMS256.txt" | awk -v f="$file" '$2 == f { print $1 }')
   if ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then echo "no SHA-256 for $file in SHASUMS256.txt" >&2; exit 1; fi
   old=$(sed -n 's/^NODE_VERSION=//p' appliance/node-version | tr -d '\r')
-  sed -i -e "s/^NODE_VERSION=.*/NODE_VERSION=$NEWEST/" -e "s/^NODE_SHA256=.*/NODE_SHA256=$sha/" appliance/node-version
+  # Written as data, never as a sed program built from it.
+  NV="$NEWEST" NS="$sha" awk '/^NODE_VERSION=/ { print "NODE_VERSION=" ENVIRON["NV"]; next } /^NODE_SHA256=/ { print "NODE_SHA256=" ENVIRON["NS"]; next } { print }' appliance/node-version > appliance/node-version.new
+  mv appliance/node-version.new appliance/node-version
   entry="- **Node.js $NEWEST.** The Node.js the appliance runs goes from $old to $NEWEST, for the security releases $SECURITY (see https://nodejs.org/en/blog/vulnerability). The update package replaces it on the appliance."
   today=$(date -u +%F)
   if [ "$MODE" = release ]; then

@@ -10,12 +10,14 @@ import nodemailer from "nodemailer";
 export async function POST(request: NextRequest) {
   try {
     const { usernameOrEmail } = await request.json();
-    if (!usernameOrEmail?.trim()) {
+    if (typeof usernameOrEmail !== "string" || !usernameOrEmail.trim()) {
       return NextResponse.json(
         { error: "Username or email is required" },
         { status: 400 },
       );
     }
+    // No username or address is this long: answered as any other, nothing logged.
+    if (usernameOrEmail.length > 256) return NextResponse.json({ success: true });
 
     // Each request may send a mail: a few per address, then a pause.
     if (!resetAllowed(clientIp(request))) {

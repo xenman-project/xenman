@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getInviteUser, acceptInvite, validatePassword } from "@/lib/auth";
 import { auditRequest } from "@/lib/audit";
+import { endUserSessions } from "@/lib/login-sessions";
+import { removeSessionsForActor } from "@/lib/xen-sessions";
 
 // GET — validate token and return user info
 export async function GET(request: NextRequest) {
@@ -52,13 +54,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: result.error }, { status: 400 });
     }
 
+    // A password set by an invitation starts afresh: no sign-in from before it
+    // counts again -- after the console recovery, the attacker's among them
+    // (GHSA-2q67-34h4-8p3c). As a password reset does.
+    const ended = target?.username ? endUserSessions(target.username) : 0;
+    if (target?.username) removeSessionsForActor(target.username);
+
     auditRequest(request, {
       actor: target?.username ?? "-",
       role: "-",
       category: "user",
       action: "invite_accepted",
       outcome: "success",
-      detail: "Account activated, password set",
+      detail: `Account activated, password set${ended ? `, ${ended} earlier sign-in(s) ended` : ""}`,
     });
 
     return NextResponse.json({ success: true });

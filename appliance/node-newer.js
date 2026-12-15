@@ -29,7 +29,9 @@ const newer = (a, b) => {
   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
   return false;
 };
-const list = JSON.parse(fs.readFileSync(file, "utf8"));
+// Only strict vX.Y.Z entries: the version ends up in branch names, URLs and
+// files, and nothing else in it may pass (GHSA-9gh4-32cr-rh2p).
+const list = JSON.parse(fs.readFileSync(file, "utf8")).filter((r) => r && typeof r.version === "string" && /^v\d+\.\d+\.\d+$/.test(r.version));
 const major = parse(pinned)[0];
 const ahead = list.filter((r) => parse(r.version)[0] === major && newer(r.version, pinned));
 const newest = ahead.length ? ahead.reduce((a, b) => (newer(b.version, a.version) ? b : a)).version.slice(1) : null;

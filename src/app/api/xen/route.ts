@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { Client as SshClient } from "ssh2";
 import { authenticateRequest } from "@/lib/api-auth";
 import type { UserRole } from "@/lib/auth";
-import { loadHostsFromDisk } from "@/lib/host-storage";
+import { configuredHostIds, loadHostsFromDisk } from "@/lib/host-storage";
 import {
   loginToHost,
   logout,
@@ -1063,6 +1063,12 @@ async function dispatch(request: NextRequest) {
       // without waiting for the user to reconnect.
       if (!mayAccessHost(auth, bound.hostId)) {
         return NextResponse.json({ error: "Insufficient permissions" }, { status: 403 });
+      }
+      // The pool must still be one XenMan manages: removing it ends its
+      // sessions, and this holds even if that cleanup was missed (GHSA-qq74-xxpg-h793).
+      if (!configuredHostIds().has(bound.hostId)) {
+        removeSession(sessionRef);
+        return NextResponse.json({ error: "Session expired, please reconnect" }, { status: 401 });
       }
       host = bound.address;
       port = bound.port;

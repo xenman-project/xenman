@@ -175,6 +175,24 @@ function pack(opts) {
 
 // ─── verify ──────────────────────────────────────────────────────────────────
 
+/**
+ * The bytes of a member just extracted into the private work directory --
+ * only if it is a plain file there. A member stored as a symlink (or a hard
+ * link) would let the read reach a file outside, one the XenMan user can
+ * change between the check and the use (GHSA-vxfg-7cjw-hw56).
+ */
+function readRegular(p) {
+  const st = fs.lstatSync(p);
+  if (!st.isFile() || st.nlink !== 1) fail(`${path.basename(p)} in the package is not a plain file`);
+  const fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    if (!fs.fstatSync(fd).isFile()) fail(`${path.basename(p)} in the package is not a plain file`);
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function readManifest(work, file, keyPath) {
   const members = keyPath
     ? ["manifest.json", "manifest.sig"]
@@ -185,11 +203,11 @@ function readManifest(work, file, keyPath) {
     fail("not a .xenup package (manifest missing)");
   }
 
-  const manifestBytes = fs.readFileSync(path.join(work, "manifest.json"));
+  const manifestBytes = readRegular(path.join(work, "manifest.json"));
 
   if (keyPath) {
     const publicKey = crypto.createPublicKey(fs.readFileSync(keyPath));
-    const signature = fs.readFileSync(path.join(work, "manifest.sig"));
+    const signature = readRegular(path.join(work, "manifest.sig"));
     if (!crypto.verify(null, manifestBytes, publicKey, signature)) {
       fail("signature does not match the release key -- refusing the package");
     }
@@ -221,12 +239,16 @@ function readManifest(work, file, keyPath) {
  */
 function takeMember(work, file, member, expected) {
   tar(["-xzf", path.resolve(file), "-C", work, member]);
-  const copy = path.join(work, member);
-  const actual = sha256(copy);
+  // Hashed as read, and those very bytes written to a new file of our own:
+  // what gets unpacked is exactly what was checked.
+  const bytes = readRegular(path.join(work, member));
+  const actual = crypto.createHash("sha256").update(bytes).digest("hex");
   if (actual !== expected) {
     fail(`${member} digest mismatch (expected ${expected}, got ${actual})`);
   }
-  return copy;
+  const checked = path.join(work, `${member}.checked`);
+  fs.writeFileSync(checked, bytes, { flag: "wx", mode: 0o600 });
+  return checked;
 }
 
 function unpackInto(archive, dir, extraArgs) {

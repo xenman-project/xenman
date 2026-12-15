@@ -6,7 +6,8 @@ import { accessibleHosts, toPublicHost } from "@/lib/pool-access";
 import { XenHost } from "@/lib/types";
 import { forgetPool, normalizeFingerprint, probeCertificate, trustCertificate } from "@/lib/host-trust";
 import { loginRefusedMessage, loginToHost, logout, xenApiCall, XenApiError } from "@/lib/xen-client";
-import { NotConfirmedError, withPinned } from "@/lib/xen-tls";
+import { NotConfirmedError, resetPoolConnections, withPinned } from "@/lib/xen-tls";
+import { removeSessionsForHost } from "@/lib/xen-sessions";
 import { cleanNat } from "@/lib/nat";
 import { call, closePoolSession, friendlyXapiError, openPoolSession } from "@/lib/xen-updates";
 
@@ -211,11 +212,17 @@ export async function POST(request: NextRequest) {
         const filtered = hosts.filter((h) => h.id !== hostId);
         saveHostsToDisk(filtered);
         forgetPool(hostId);
+        // Every session on it ends, everyone's, and so do its kept-alive
+        // connections: nobody keeps working on a pool XenMan no longer
+        // manages (GHSA-qq74-xxpg-h793).
+        const ended = removeSessionsForHost(hostId);
+        resetPoolConnections(hostId);
         auditRequest(request, {
           category: "config",
           action: "host_removed",
           target: removed ? hostLabel(removed) : `host id ${hostId}`,
           outcome: "success",
+          ...(ended ? { detail: `${ended} open session(s) ended` } : {}),
         });
         return NextResponse.json({ success: true });
       }

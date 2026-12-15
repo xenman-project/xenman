@@ -56,6 +56,15 @@ check "  audited as the address" true "$(audit 'l.filter(x=>x.action==="login_bl
 sleep 3.5
 check "  free again afterwards" 200 "$(login op1 Maple-Root-0001)"
 
+echo "=== names too long for any account (GHSA-9gmr-mp7r-p696, GHSA-6pwm-823j-7f3j) ==="
+lines() { wc -l < $D/audit.jsonl; }
+n0=$(lines)
+$NODE -e 'const b="x".repeat(300000); require("fs").writeFileSync("/var/tmp/lg-big-login.json", JSON.stringify({username:b,password:"x"})); require("fs").writeFileSync("/var/tmp/lg-big-forgot.json", JSON.stringify({usernameOrEmail:b}))'
+check "a 300 KB username: refused" 400 "$(curl -s -o /dev/null -w '%{http_code}' -X POST $B/api/auth/login $J --data-binary @/var/tmp/lg-big-login.json)"
+check "  a username of 257 characters too" 400 "$(login "$($NODE -e 'process.stdout.write("u".repeat(257))')" x)"
+check "  forgot password with such a name: answered as any other" 200 "$(curl -s -o /dev/null -w '%{http_code}' -X POST $B/api/auth/forgot-password $J --data-binary @/var/tmp/lg-big-forgot.json)"
+check "  nothing written to the audit log" "$n0" "$(lines)"
+
 echo "=== forgot password ==="
 r=""; for i in 1 2 3 4 5 6; do r="$r$(curl -s -o /dev/null -w '%{http_code}' -X POST $B/api/auth/forgot-password $J -d '{"usernameOrEmail":"admin"}') "; done
 check "five requests, then a pause" "200 200 200 200 200 429 " "$r"

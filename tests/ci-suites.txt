@@ -43,3 +43,5 @@ policy
 request
 perfmon
 vm-uptime
+security-units
+console-recovery

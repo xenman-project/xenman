@@ -12,6 +12,10 @@ import { loginBlocked, loginFailed, loginSucceeded, waitText } from "@/lib/login
 import { PENDING_COOKIE, PENDING_SECONDS, signPending } from "@/lib/login-pending";
 import { localSignInClosedFor } from "@/lib/sso-config";
 
+/** Longer is no account's (usernames are short; bcrypt reads 72 bytes of a password). */
+const MAX_USERNAME = 256;
+const MAX_PASSWORD = 1024;
+
 function tooMany(waitMs: number) {
   return NextResponse.json(
     { error: `Too many failed attempts. Try again in ${waitText(waitMs)}.` },
@@ -31,6 +35,11 @@ export async function POST(request: NextRequest) {
         { error: "Username and password required" },
         { status: 400 },
       );
+    }
+    // No account has a name or password this long: refused before anything
+    // is counted or logged, so a request cannot make XenMan keep its size.
+    if (typeof username !== "string" || typeof password !== "string" || username.length > MAX_USERNAME || password.length > MAX_PASSWORD) {
+      return NextResponse.json({ error: "Invalid credentials" }, { status: 400 });
     }
 
     // Blocked is blocked, the right password included: otherwise guessing

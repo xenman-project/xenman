@@ -152,6 +152,18 @@ export function removeSessionsForActor(actor: string): number {
   return removed;
 }
 
+/** Forget every session on one pool, everyone's — when the pool is removed from XenMan. */
+export function removeSessionsForHost(hostId: string): number {
+  let removed = 0;
+  for (const [ref, entry] of sessions) {
+    if (entry.hostId === hostId) {
+      drop(ref);
+      removed++;
+    }
+  }
+  return removed;
+}
+
 /** Forget a user's sessions on pools no longer granted to them — the others keep running. */
 export function removeSessionsOutside(actor: string, granted: string[]): number {
   let removed = 0;

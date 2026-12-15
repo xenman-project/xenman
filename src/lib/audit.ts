@@ -57,6 +57,11 @@ export function redactSecrets(text: string): string {
   return text.replace(SECRET_PATTERN, (_match, key: string) => `${key}"***"`);
 }
 
+/** A field cut to `max` characters, marked so a reader sees it was cut. */
+function capField(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…[truncated]` : text;
+}
+
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -98,11 +103,17 @@ export function audit(entry: AuditInput): void {
   try {
     ensureDataDir();
     rotateIfNeeded();
+    // Every field has a length limit, whoever writes it: an unauthenticated
+    // request (a failed login's username) must not be able to fill the
+    // retained history and rotate it away.
     const record: AuditEntry = {
       ts: new Date().toISOString(),
       ...entry,
-      ...(entry.detail ? { detail: redactSecrets(entry.detail) } : {}),
-      ...(entry.target ? { target: redactSecrets(entry.target) } : {}),
+      actor: capField(String(entry.actor), 256),
+      ip: capField(String(entry.ip), 64),
+      action: capField(String(entry.action), 64),
+      ...(entry.detail ? { detail: capField(redactSecrets(entry.detail), 2048) } : {}),
+      ...(entry.target ? { target: capField(redactSecrets(entry.target), 512) } : {}),
     };
     fs.appendFileSync(AUDIT_FILE, `${JSON.stringify(record)}\n`, "utf-8");
   } catch (err) {

@@ -372,16 +372,21 @@ fi
 write_status installing "unpacking ${TARGET_VERSION}"
 
 rm -rf "${STAGE_DIR}"
-"${NODE}" "${XENUP}" verify --file "${PKG}" --key "${RELEASE_KEY}" \
-  --extract "${STAGE_DIR}" >/dev/null 2>&1 || fail "could not unpack the payload"
+# Each unpacking checks the package once more and says which manifest it
+# checked: it has to be the one the decisions above were taken on, so they
+# hold for exactly the bytes installed (GHSA-vxfg-7cjw-hw56).
+STAGED_MANIFEST=$("${NODE}" "${XENUP}" verify --file "${PKG}" --key "${RELEASE_KEY}" \
+  --extract "${STAGE_DIR}" 2>/dev/null) || fail "could not unpack the payload"
+[ "${STAGED_MANIFEST}" = "${MANIFEST}" ] || fail "the package changed while it was installed"
 echo "${TARGET_VERSION}" > "${STAGE_DIR}/.version"
 mkdir -p "${STAGE_DIR}/.next/cache"
 chown -R xenman:xenman "${STAGE_DIR}"
 
 SYS_STAGE="${WORK}/system"
 if [ "${FORMAT}" = "2" ]; then
-  "${NODE}" "${XENUP}" verify --file "${PKG}" --key "${RELEASE_KEY}" \
-    --extract-system "${SYS_STAGE}" >/dev/null 2>&1 || fail "could not unpack the system files"
+  SYSTEM_MANIFEST=$("${NODE}" "${XENUP}" verify --file "${PKG}" --key "${RELEASE_KEY}" \
+    --extract-system "${SYS_STAGE}" 2>/dev/null) || fail "could not unpack the system files"
+  [ "${SYSTEM_MANIFEST}" = "${MANIFEST}" ] || fail "the package changed while it was installed"
   validate_system_tree "${SYS_STAGE}"
 fi
 

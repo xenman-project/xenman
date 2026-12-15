@@ -53,6 +53,22 @@ function audit(action, detail) {
 const [cmd, name] = process.argv.slice(2);
 try {
   const users = load();
+  /** Ends every sign-in of the account (sessions.json); how many. */
+  const endSessions = (who) => {
+    const text = dw.readSmall(SESSIONS, 5 * 1024 * 1024);
+    if (text === null) return 0;
+    let list = [];
+    try {
+      list = JSON.parse(text);
+    } catch {
+      list = [];
+    }
+    if (!Array.isArray(list)) return 0;
+    const kept = list.filter((s) => !(s && typeof s.user === "string" && s.user.toLowerCase() === who.toLowerCase()));
+    const ended = list.length - kept.length;
+    if (ended) dw.writeFile(SESSIONS, JSON.stringify(kept, null, 2), { mode: 0o600, ownerOf: DATA_DIR });
+    return ended;
+  };
   if (cmd === "has-totp" && name) {
     const user = users.find((u) => u.username === name && u.role === "admin");
     process.exit(user && user.totp ? 0 : 1);
@@ -64,21 +80,7 @@ try {
     delete user.recoveryCodes;
     dw.writeFile(USERS, JSON.stringify(users, null, 2), { mode: 0o600, ownerOf: DATA_DIR });
     // Its sign-ins end: whoever holds one signs in again, with the password alone.
-    let ended = 0;
-    const text = dw.readSmall(SESSIONS, 5 * 1024 * 1024);
-    if (text !== null) {
-      let list = [];
-      try {
-        list = JSON.parse(text);
-      } catch {
-        list = [];
-      }
-      if (Array.isArray(list)) {
-        const kept = list.filter((s) => !(s && typeof s.user === "string" && s.user.toLowerCase() === name.toLowerCase()));
-        ended = list.length - kept.length;
-        if (ended) dw.writeFile(SESSIONS, JSON.stringify(kept, null, 2), { mode: 0o600, ownerOf: DATA_DIR });
-      }
-    }
+    const ended = endSessions(name);
     audit("admin_totp_reset", `two-factor sign-in turned off on the appliance console${ended ? `, ${ended} sign-in(s) ended` : ""}`);
   } else if (cmd === "list") {
     for (const u of users) if (u.role === "admin") console.log(u.username);
@@ -90,7 +92,10 @@ try {
     user.inviteToken = t;
     user.inviteTokenExpiry = new Date(Date.now() + VALID_MS).toISOString();
     dw.writeFile(USERS, JSON.stringify(users, null, 2), { mode: 0o600, ownerOf: DATA_DIR });
-    audit("admin_password_reset", "reset on the appliance console; a link to set a new password is valid for 30 minutes");
+    // Its sign-ins end too: setting the new password must not bring back any
+    // from before (GHSA-2q67-34h4-8p3c) -- whoever locked the owner out among them.
+    const ended = endSessions(name);
+    audit("admin_password_reset", `reset on the appliance console; a link to set a new password is valid for 30 minutes${ended ? `, ${ended} sign-in(s) ended` : ""}`);
     console.log(t);
   } else {
     throw new Error("usage: reset-admin.js list | reset <name> | has-totp <name> | reset-totp <name>");

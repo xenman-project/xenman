@@ -96,8 +96,14 @@ interface AuditRecord {
 const FACILITY = 13;
 const SEVERITY: Record<string, number> = { success: 6, failure: 4, denied: 5 };
 
-/** A PARAM-VALUE: `"`, `\` and `]` escaped (RFC 5424 6.3.3). */
-const sdValue = (s: string) => s.replace(/[\\"\]]/g, (c) => `\\${c}`);
+/**
+ * Control characters as spaces. A newline in a field (a failed login's
+ * username) would otherwise end the message early on a TCP stream, which is
+ * framed by newlines, and start a forged one.
+ */
+const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f]/g, " ");
+/** A PARAM-VALUE: on one line, `"`, `\` and `]` escaped (RFC 5424 6.3.3). */
+const sdValue = (s: string) => oneLine(s).replace(/[\\"\]]/g, (c) => `\\${c}`);
 /** HOSTNAME, APP-NAME, MSGID: printable US-ASCII without spaces, bounded. */
 const token = (s: string, max: number) => (s.replace(/[^\x21-\x7e]/g, "_").slice(0, max) || "-");
 
@@ -121,12 +127,14 @@ export function formatSyslog(r: AuditRecord, hostname = os.hostname()): string {
     .filter(([, v]) => v !== undefined && v !== "")
     .map(([k, v]) => `${k}="${sdValue(String(v))}"`)
     .join(" ")}]`;
-  const text = [
-    `${r.actor ?? "-"} ${r.action ?? "-"} ${r.outcome ?? "-"}`,
-    r.target ? ` on ${r.target}` : "",
-    r.ip && r.ip !== "-" ? ` from ${r.ip}` : "",
-    r.detail ? ` — ${r.detail}` : "",
-  ].join("");
+  const text = oneLine(
+    [
+      `${r.actor ?? "-"} ${r.action ?? "-"} ${r.outcome ?? "-"}`,
+      r.target ? ` on ${r.target}` : "",
+      r.ip && r.ip !== "-" ? ` from ${r.ip}` : "",
+      r.detail ? ` — ${r.detail}` : "",
+    ].join(""),
+  );
   const line = `<${pri}>1 ${ts} ${token(hostname, 255)} xenman - ${token(r.action ?? "-", 32)} ${sd} ${text}`;
   return Buffer.byteLength(line) > MAX_MESSAGE ? `${Buffer.from(line).subarray(0, MAX_MESSAGE - 3).toString()}...` : line;
 }
