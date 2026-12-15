@@ -4,7 +4,15 @@ All notable changes to XenMan. Each release on GitHub takes its notes from the
 section of its version here; a release candidate (`v1.2.3-rc.1`) from the
 section of the version it leads to.
 
-## [1.0.8] - Unreleased
+## [1.0.8] - 2026-12-15
+
+### Security
+- **Sign-in and audit log** – oversized usernames can no longer fill the audit log or the memory of the login throttle (GHSA-9gmr-mp7r-p696, GHSA-6pwm-823j-7f3j).
+- **Syslog forwarding** – control characters in audit fields can no longer forge messages over TCP (GHSA-ch29-qq8f-vcrq).
+- **Console password recovery** – earlier sign-ins stay ended once a new password is set (GHSA-2q67-34h4-8p3c).
+- **Removed pools** – open sessions on a removed pool end at once (GHSA-qq74-xxpg-h793).
+- **Update packages** – the appliance updater accepts only plain files as package members (GHSA-vxfg-7cjw-hw56).
+- **Node.js watch** – the release workflow accepts only plain version numbers from nodejs.org (GHSA-9gh4-32cr-rh2p).
 
 ### New
 - **Performance alerts** – CPU, network, disk, memory and storage throughput alerts per VM, host and SR, as in XenCenter, with e-mail notifications per pool.
