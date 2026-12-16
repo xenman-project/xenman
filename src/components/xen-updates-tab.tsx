@@ -306,9 +306,6 @@ export function XenUpdatesTab({ hostId, hostRef, isAdmin }: { hostId: string; ho
                   <Button size="sm" variant="outline" onClick={() => setUpgradeOpen(true)} disabled={running || jobRunning}>
                     <ArrowUpCircle className="mr-2 h-4 w-4" />
                     Rolling Pool Upgrade
-                    <Badge variant="outline" className="ml-2 px-1.5 py-0 text-[10px] font-normal">
-                      Experimental
-                    </Badge>
                   </Button>
                 )}
                 {data && due && (
