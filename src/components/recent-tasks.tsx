@@ -301,10 +301,12 @@ export function RecentTasksTable({
       <AlertDialog open={confirm !== null} onOpenChange={(o) => !o && !cancelling && setConfirm(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{confirm?.cancel?.kind === "update-job" ? "Stop Update?" : "Cancel Task?"}</AlertDialogTitle>
+            <AlertDialogTitle>{confirm?.cancel?.kind === "update-job" ? (confirm.operation === "Rolling pool upgrade" ? "Stop Upgrade?" : "Stop Update?") : "Cancel Task?"}</AlertDialogTitle>
             <AlertDialogDescription>
               {confirm?.cancel?.kind === "update-job"
-                ? "The update stops after the current step. Installations and host restarts in progress are completed; pending VM migrations are cancelled."
+                ? confirm.operation === "Rolling pool upgrade"
+                  ? "The upgrade stops after the current step. A host that is installing is not waited for any longer. Hosts not yet upgraded remain unchanged."
+                  : "The update stops after the current step. Installations and host restarts in progress are completed; pending VM migrations are cancelled."
                 : `${confirm?.operation ?? "The task"} on ${confirm ? objectName(confirm) : ""} is cancelled. XenServer stops it at the next safe point; what is already done is not undone.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -324,7 +326,7 @@ export function RecentTasksTable({
                 }
               }}
             >
-              {confirm?.cancel?.kind === "update-job" ? "Stop Update" : "Cancel Task"}
+              {confirm?.cancel?.kind === "update-job" ? (confirm.operation === "Rolling pool upgrade" ? "Stop Upgrade" : "Stop Update") : "Cancel Task"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

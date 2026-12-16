@@ -21,6 +21,23 @@ import { markInternalTask } from "./task-registry";
 import { serverDateFormat } from "./display-settings";
 import { XenApiError } from "./xen-client";
 import { CertMismatchError } from "./host-trust";
+import { xenPutStream } from "./xen-tls";
+import { reachableAt } from "./nat";
+import { getSuppPack, removeSuppPack, suppPackFile } from "./supp-pack-store";
+import {
+  atLeast,
+  CLOUD_PLATFORM,
+  dom0MemoryAfterUpgrade,
+  installEua,
+  installVersion,
+  maskUrl,
+  NILE_PLATFORM,
+  prepareHost,
+  testSafe,
+  testUrl,
+  versionKey,
+  versionText,
+} from "./xen-upgrade";
 import {
   anyDate,
   awaitTask,
@@ -152,7 +169,23 @@ export interface JobStep {
   id: string;
   host: string | null;
   hostName: string | null;
-  kind: "maintenance" | "vgpu-off" | "evacuate" | "apply" | "toolstack" | "reboot" | "enable" | "vgpu-on" | "vms-back" | "refresh";
+  kind:
+    | "maintenance"
+    | "vgpu-off"
+    | "evacuate"
+    | "apply"
+    | "toolstack"
+    | "reboot"
+    | "enable"
+    | "vgpu-on"
+    | "vms-back"
+    | "refresh"
+    // A rolling pool upgrade: XenServer installed anew, then the host's storage plugged again.
+    | "upgrade"
+    | "pbds"
+    // ...and a supplemental pack installed after it, its VMs rebooted if the pack asks.
+    | "supp-pack"
+    | "vm-reboot";
   label: string;
   state: StepState;
   detail?: string;
@@ -225,8 +258,25 @@ export interface StoppedVm {
   reason?: "vgpu" | "no-tools" | "vgpu-failed" | "single-host";
 }
 
+/** A rolling pool upgrade: how the hosts are installed and what came of it per host. */
+export interface UpgradeInfo {
+  /** automatic: from network install files (url); manual: an administrator boots each host from the installer. */
+  mode: "automatic" | "manual";
+  /** Where the hosts install from, without the password. */
+  url?: string;
+  /** The version on the installation files, e.g. "9.0.0" (automatic mode). */
+  target?: string;
+  /** Per host ref: the version before, and after once it came back. */
+  hosts: Record<string, { name: string; from: string; to?: string; skipped?: boolean }>;
+  /** The supplemental pack installed on every host after its upgrade (lib/supp-pack-store.ts). */
+  suppPack?: { id: string; name: string };
+}
+
 export interface Job {
   id: string;
+  /** What it does: install updates (older jobs have no type) or a rolling pool upgrade. */
+  type?: "update" | "upgrade";
+  upgrade?: UpgradeInfo;
   hostId: string;
   poolName: string;
   by: string;
@@ -252,19 +302,31 @@ export interface Job {
   /** Workload Balancing was paused by this job and is still to be resumed. */
   wlbPaused?: boolean;
   /**
-   * Paused for an administrator: XenServer keeps a host marked as being
-   * evacuated after its evacuation was cancelled, and only restarting the
-   * coordinator's toolstack clears it. Set while the job waits; confirmedBy
-   * once someone said go.
+   * Paused for an administrator. Set while the job waits; confirmedBy once
+   * someone answered.
+   *
+   * coordinator-toolstack (no kind in older jobs): XenServer keeps a host
+   * marked as being evacuated after its evacuation was cancelled, and only
+   * restarting the coordinator's toolstack clears it.
+   * install (rolling upgrade, manual mode): the host is to boot the installer;
+   * restart it, or skip it. same-version: it came back unchanged; restart it
+   * again, or skip it. certificate: the upgraded coordinator presents another
+   * certificate; continue once it is trusted.
    */
   attention?: {
+    kind?: "coordinator-toolstack" | "install" | "same-version" | "certificate";
     reason: string;
     hostNames: string[];
     coordinatorName: string;
     since: string;
     confirmedBy?: string;
+    /** The answer, for install and same-version. */
+    choice?: "restart" | "skip";
   };
 }
+
+/** What the job is called in its messages. */
+const noun = (job: Job) => (job.type === "upgrade" ? "upgrade" : "update");
 
 export interface Plan {
   hosts: {
@@ -326,7 +388,7 @@ function readJob(file: string): Job | null {
     if (job.state === "running" && !active.has(job.id)) {
       job.state = "interrupted";
       job.finishedAt = job.finishedAt ?? new Date().toISOString();
-      job.error = "The update was interrupted because XenMan restarted. Check the hosts: a host may still be in maintenance mode.";
+      job.error = `The ${noun(job)} was interrupted because XenMan restarted. Check the hosts: a host may still be in maintenance mode.`;
       const off = leftOffNote(job);
       if (off) job.notes.push(off);
       for (const s of job.steps) if (s.state === "running") s.state = "failed";
@@ -374,7 +436,24 @@ export function requestStop(id: string, by: string): Job | null {
 export function confirmCoordinatorRestart(id: string, by: string): Job | null {
   const job = active.get(id);
   if (!job || job.state !== "running" || !job.attention || job.attention.confirmedBy) return null;
+  if ((job.attention.kind ?? "coordinator-toolstack") !== "coordinator-toolstack") return null;
   job.attention.confirmedBy = by;
+  save(job);
+  return job;
+}
+
+/**
+ * An administrator answers a rolling upgrade waiting for them: restart the
+ * host (install, same-version) or continue (certificate), or skip the host.
+ */
+export function answerAttention(id: string, by: string, choice: "restart" | "skip"): Job | null {
+  const job = active.get(id);
+  const a = job?.attention;
+  if (!job || job.state !== "running" || !a || a.confirmedBy) return null;
+  if (a.kind !== "install" && a.kind !== "same-version" && a.kind !== "certificate") return null;
+  if (a.kind === "certificate" && choice !== "restart") return null;
+  a.confirmedBy = by;
+  a.choice = choice;
   save(job);
   return job;
 }
@@ -892,6 +971,461 @@ export async function startJob(
   return { job };
 }
 
+// ─── rolling pool upgrade ────────────────────────────────────────────────────
+// As XenCenter's Rolling Pool Upgrade wizard: its pre-checks
+// (RollingUpgradeWizardPrecheckPage) and, per host, coordinator first,
+// EvacuateHostPlanAction, UpgradeAutomatedHostPlanAction or
+// UpgradeManualHostPlanAction, and BringBabiesBackAction with enableOnly --
+// which takes the host out of maintenance mode and leaves the VMs where they are.
+
+/** Where an upgrade's hosts install from, with the password: in memory only, never in the job file. */
+const gu = globalThis as unknown as { _xenUpgradeUrls?: Map<string, string> };
+const upgradeUrls = (gu._xenUpgradeUrls ??= new Map());
+
+/** While a host installs: each time this passes, the step says it is still waiting (XenCenter: every 20 minutes). */
+const UPGRADE_SLOW_MS = Number(process.env.XENMAN_XU_UPGRADE_SLOW_MS) || 20 * 60 * 1000;
+/** XenCenter's CheckAndPlugPBDs: a host's storage gets 120 seconds to be plugged, then it is plugged. */
+const PBD_WAIT_MS = Number(process.env.XENMAN_XU_PBD_WAIT_MS) || 120 * 1000;
+/** XenCenter's BringBabiesBack: 60 tries, 5 seconds apart, to take the host out of maintenance mode. */
+const ENABLE_TRIES = 60;
+const ENABLE_WAIT_MS = Number(process.env.XENMAN_XU_ENABLE_WAIT_MS) || 5000;
+
+/** The upload task of a supplemental pack, once its bytes are sent. */
+const SUPP_UPLOAD_MS = 60 * 60 * 1000;
+/** A VM's clean reboot, which the pack may ask for. */
+const VM_REBOOT_MS = 30 * 60 * 1000;
+
+/** Util.DiskSizeString, as the upload progress shows it. */
+const sizeText = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
+
+/**
+ * PatchPrecheckCheck.FindProblem for an update: XenCenter's words for what
+ * Pool_update.precheck refused on a host.
+ */
+export function precheckProblem(err: unknown, host: string, update: string): string {
+  const byCode = (code: string, p2: string, p3: string): string | null => {
+    switch (code) {
+      case "UPDATE_PRECHECK_FAILED_WRONG_SERVER_VERSION":
+        return `${host}: This update is not compatible with this server version.`;
+      case "UPDATE_PRECHECK_FAILED_CONFLICT_PRESENT":
+        return `${host}: Conflicting update(s) are present: ${p2}`;
+      case "UPDATE_PRECHECK_FAILED_PREREQUISITE_MISSING":
+        return `${host}: Prerequisite update(s) are missing: ${p3}`;
+      case "UPDATE_PRECHECK_FAILED_OUT_OF_SPACE":
+      case "OUT_OF_SPACE":
+        return `There is not enough space on '${host}' to install update '${update}'.`;
+      case "LICENCE_RESTRICTION":
+        return `${host}: This operation is not allowed with your current license`;
+    }
+    return null;
+  };
+  const code = err instanceof Error ? err.message : "";
+  const data = err instanceof XenApiError ? (err.data ?? []).map(String) : [];
+  if (code === "UPDATE_PRECHECK_FAILED_UNKNOWN_ERROR") {
+    // The precheck's own report: <error errorcode="..."><found/><required/></error>.
+    const xml = /<error.+<\/error>/.exec((data[1] ?? "").replace(/\n/g, ""))?.[0];
+    const inner = xml ? /errorcode="([^"]*)"/.exec(xml)?.[1] : undefined;
+    if (xml && inner) {
+      const tag = (t: string) => new RegExp(`<${t}>(.*?)</${t}>`).exec(xml)?.[1] ?? "";
+      return byCode(inner, tag("found"), tag("required")) ?? `${host}: ${friendlyXapiError(new XenApiError(inner, 0, []))}`;
+    }
+  }
+  return byCode(code, data[1] ?? "", data[2] ?? "") ?? `${host}: ${friendlyXapiError(err)}`;
+}
+
+export interface UpgradeOptions {
+  mode: "automatic" | "manual";
+  /** automatic: the install location (installUrl), with user and password if any. */
+  url?: string;
+  mail?: boolean;
+  /** A supplemental pack uploaded for this upgrade (its id in lib/supp-pack-store.ts). */
+  suppPack?: string;
+}
+
+/** The supplemental packs running upgrades still need. */
+export function suppPacksInUse(): Set<string> {
+  return new Set([...active.values()].map((j) => j.upgrade?.suppPack?.id).filter((x): x is string => !!x));
+}
+
+export interface UpgradePlan {
+  poolName: string;
+  hosts: (Plan["hosts"][number] & { from: string })[];
+  /** Problems: the upgrade cannot start. */
+  blockers: string[];
+  warnings: string[];
+  /** The version on the installation files (automatic mode), e.g. "9.0.0". */
+  target: string | null;
+  /** The end user agreements fetched from the hosts, to be accepted before the start. */
+  eua: string[];
+}
+
+type Recs = Record<string, Record<string, unknown>>;
+
+/**
+ * What a rolling pool upgrade would do and what stands in its way, as
+ * XenCenter's pre-checks find it for a pool on XenServer 8 -- without changing
+ * anything. Checks XenCenter runs only for older versions are left out
+ * (hotfix, vSwitch controller, Health Check, legacy SSL, iLO, container
+ * management, PV guests, GFS2).
+ */
+export async function planUpgrade(hostId: string, o: UpgradeOptions): Promise<UpgradePlan> {
+  const blockers: string[] = [];
+  const warnings: string[] = [];
+  const s = await openPoolSession(hostId);
+  try {
+    const get = (cls: string) => call<Recs>(s, `${cls}.get_all_records`).catch(() => ({}) as Recs);
+    const [pools, hostRecs, vms, vbds, vdis, srs, pbds, gms] = await Promise.all([
+      call<Recs>(s, "pool.get_all_records"),
+      call<Recs>(s, "host.get_all_records"),
+      get("VM"),
+      get("VBD"),
+      get("VDI"),
+      get("SR"),
+      get("PBD"),
+      get("VM_guest_metrics"),
+    ]);
+    const pool = Object.values(pools)[0] ?? {};
+    const poolName = String(pool.name_label ?? "");
+    const master = String(pool.master ?? "");
+    const name = (ref: string) => String(hostRecs[ref]?.name_label ?? ref);
+    const vmName = (ref: string) => String(vms[ref]?.name_label ?? ref);
+    const sv = (ref: string) => hostRecs[ref]?.software_version as Record<string, unknown> | undefined;
+    const all = Object.keys(hostRecs);
+    const live = new Map<string, boolean>();
+    await Promise.all(all.map(async (ref) => live.set(ref, await call<boolean>(s, "host_metrics.get_live", String(hostRecs[ref].metrics)).catch(() => false))));
+    const isLive = (ref: string) => live.get(ref) === true;
+
+    // Pool.HostsToUpgrade: all hosts, the coordinator first -- or, once the
+    // coordinator is upgraded, those not on its version.
+    const coordinatorKey = versionKey(sv(master));
+    const coordinatorUpgraded = all.some((ref) => versionKey(sv(ref)) !== coordinatorKey);
+    const order = (a: string, b: string) => (a === master ? -1 : b === master ? 1 : name(a).localeCompare(name(b), undefined, { numeric: true }));
+    const refs = all.filter((ref) => !coordinatorUpgraded || versionKey(sv(ref)) !== coordinatorKey).sort(order);
+    // Upgrade Options: a supplemental pack, installed on each host after its
+    // upgrade -- on hosts upgraded already too, as GenerateHostPlans takes all.
+    const pack = o.suppPack ? getSuppPack(o.suppPack) : null;
+    if (o.suppPack && (!pack || pack.hostId !== hostId)) blockers.push("The supplemental pack is no longer available. Select the file again.");
+    // XenMan runs one job per pool at a time.
+    if (listJobs(hostId).some((j) => j.state === "running")) blockers.push("An update or upgrade is already in progress on this pool.");
+
+    // Checking host liveness status
+    for (const ref of refs) {
+      const other = (hostRecs[ref].other_config as Record<string, string>) || {};
+      if (!isLive(ref)) blockers.push(`${name(ref)}: Server is unreachable.`);
+      else if (!hostRecs[ref].enabled || other.MAINTENANCE_MODE === "true") {
+        blockers.push(`Server ${name(ref)} will be put into maintenance mode when required. You must start with all servers enabled.`);
+      }
+    }
+    const checked = refs.filter(isLive);
+
+    // The installation files (automatic mode only): readiness, EUA, partition layout.
+    let target: string | null = null;
+    let platform: string | null = null;
+    const eua: string[] = [];
+    if (o.mode === "automatic") {
+      const url = o.url ?? "";
+      if (!url) blockers.push("Enter the location of the installation files.");
+      else {
+        // Host.TryGetUpgradeVersion, on the first host.
+        if (checked.length) {
+          try {
+            const v = await installVersion(s, checked[0], url);
+            target = v.product;
+            platform = v.platform;
+          } catch {
+            // unknown: the checks below treat it as XenCenter does
+          }
+        }
+        // Checking host upgrade readiness
+        for (const ref of checked) {
+          const problem = await testUrl(s, ref, name(ref), url);
+          if (problem) blockers.push(problem);
+        }
+        // Looking for an EUA to be accepted (XenServer 8.4 and later)
+        if (atLeast(platform, NILE_PLATFORM)) {
+          const found = await Promise.all(checked.map((ref) => installEua(s, ref, url).catch(() => null)));
+          if (found.some((x) => x === null)) blockers.push("XenMan encountered an issue while trying to fetch the EUA.");
+          else for (const x of found) if (x && !eua.includes(x)) eua.push(x);
+        }
+        // Checking partition layout
+        for (const ref of checked) {
+          const problem = await testSafe(s, ref, name(ref), url);
+          if (problem) (atLeast(platform, CLOUD_PLATFORM) ? blockers : warnings).push(problem);
+        }
+      }
+    }
+
+    // Checking compatibility of server identity certificate
+    for (const ref of checked) {
+      try {
+        const pem = await call<string>(s, "host.get_server_certificate", ref);
+        const bits = new crypto.X509Certificate(pem).publicKey.asymmetricKeyDetails?.modulusLength ?? 0;
+        if (bits && bits < 2048) {
+          const text = `${name(ref)}: The key size of the server's identity certificate is too small.`;
+          if (!platform) warnings.push(text);
+          else if (atLeast(platform, CLOUD_PLATFORM)) blockers.push(text);
+        }
+      } catch {
+        // not readable: not short, as in XenCenter
+      }
+    }
+
+    // Checking HA and WLB status. WLB: XenCenter's fix pauses it and resumes it
+    // afterwards; XenMan does the same when the upgrade starts.
+    if (pool.ha_enabled) blockers.push(`Pool '${poolName}' cannot have HA enabled.`);
+    if (pool.wlb_enabled) warnings.push(`Pool '${poolName}' cannot have WLB enabled. WLB is paused when the upgrade starts and resumed afterwards.`);
+
+    // Checking VM migration status (AssertCanEvacuateUpgradeCheck)
+    const realVm = (r: Record<string, unknown>) => !r.is_a_snapshot && !r.is_a_template && !r.is_control_domain;
+    const vendors = new Set(all.map((ref) => String((hostRecs[ref].cpu_info as Record<string, string> | undefined)?.vendor ?? "")));
+    const cpuProblem = vendors.size > 1 && Object.values(vms).some((v) => realVm(v) && v.power_state !== "Halted");
+    const badVcpus = Object.entries(vms).find(([, v]) => {
+      if (!realVm(v)) return false;
+      // VM.GetCoresPerSocket: the platform key, 1 when it is missing or not a number.
+      const raw = ((v.platform as Record<string, string>) || {})["cores-per-socket"];
+      const cps = raw !== undefined && /^-?\d+$/.test(raw.trim()) ? parseInt(raw, 10) : 1;
+      const n = Number(v.VCPUs_max) || 0;
+      return cps > 0 && (n % cps !== 0 || n / cps > 16);
+    });
+    const evacProblems = async (ref: string): Promise<string[]> => {
+      const h = name(ref);
+      if (cpuProblem) {
+        if (ref === master) return [`Hosts in pool '${poolName}' have incompatible CPUs`];
+        warnings.push(`${h}: Check skipped because hosts in pool '${poolName}' have incompatible CPUs`);
+        return [];
+      }
+      if (badVcpus) return [`${h}: VM '${vmName(badVcpus[0])}' has invalid vCPU settings.`];
+      if (pool.ha_enabled) {
+        warnings.push(`${h}: Check skipped because HA is enabled on pool ${poolName}.`);
+        return [];
+      }
+      const out: string[] = [];
+      const withProblems = new Set<string>();
+      const resident = Object.entries(vms).filter(([, v]) => v.resident_on === ref);
+      for (const [vm, v] of resident) {
+        if (((v.other_config as Record<string, string>) || {}).auto_poweron === "true") {
+          out.push(`${h}: VM ${vmName(vm)} has autostart enabled`);
+          withProblems.add(vm);
+          continue;
+        }
+        const cd = ((v.VBDs as string[]) || [])
+          .map((b) => [b, vbds[b]] as const)
+          .filter(([, b]) => b && b.type === "CD")
+          .sort(([, a], [, b]) => String(a!.userdevice).localeCompare(String(b!.userdevice), undefined, { numeric: true }))[0];
+        const sr = cd ? srs[String(vdis[String(cd[1]!.VDI)]?.SR ?? "")] : undefined;
+        if (sr && (sr.is_tools_sr || sr.name_label === "XenServer Tools")) {
+          out.push(`${h}: VM '${vmName(vm)}' has the tools CD in its drive.`);
+          withProblems.add(vm);
+        } else if (sr && sr.content_type === "iso" && !sr.shared) {
+          out.push(`${h}: VM '${vmName(vm)}' has a local CD/DVD in its drive.`);
+          withProblems.add(vm);
+        }
+      }
+      if (((hostRecs[ref].license_params as Record<string, string>) || {}).restrict_xen_motion === "true") {
+        for (const [vm, v] of resident) {
+          if (realVm(v) && !withProblems.has(vm)) out.push(`${h}: Cannot migrate VM '${vmName(vm)}' due to license restrictions on the server.`);
+        }
+        return out;
+      }
+      const prevent = await call<Record<string, string[]>>(s, "host.get_vms_which_prevent_evacuation", ref).catch(() => ({}) as Record<string, string[]>);
+      for (const [vm, why] of Object.entries(prevent)) {
+        if (withProblems.has(vm)) continue;
+        const v = vms[vm];
+        const n = vmName(vm);
+        const gm = v ? gms[String(v.guest_metrics)] : undefined;
+        // GetMoreSpecificReasonForCannotMigrateVm: no up-to-date drivers.
+        const noTools = !gm || !gm.PV_drivers_detected;
+        const cannot = (reason: string) =>
+          noTools ? `${h}: Cannot migrate VM '${n}', because it doesn't have up-to-date drivers installed.` : `${h}: Cannot migrate VM '${n}'${reason}`;
+        switch ((why || [])[0]) {
+          case "VM_REQUIRES_SR": {
+            // [VM_REQUIRES_SR, vm, sr]. An SR XenCenter cannot resolve: the plain "Cannot migrate VM".
+            const r = srs[String(why[2])];
+            if (!r) out.push(`${h}: Cannot migrate VM '${n}'`);
+            else if (r.content_type === "iso") out.push(`${h}: VM '${n}' has a local CD/DVD in its drive.`);
+            else if (!r.shared) out.push(`${h}: The VM '${n}' uses local storage and cannot be migrated.`);
+            break;
+          }
+          case "VM_MISSING_PV_DRIVERS":
+            out.push(`${h}: The VM ${n} does not have XenServer VM Tools installed.`);
+            break;
+          case "VM_LACKS_FEATURE":
+            out.push(cannot(""));
+            break;
+          case "VM_LACKS_FEATURE_SUSPEND":
+            out.push(cannot(", because it cannot be suspended."));
+            break;
+          case "VM_HAS_PCI_ATTACHED":
+            out.push(cannot(", because it has one or more PCI devices attached."));
+            break;
+          case "VM_OLD_PV_DRIVERS":
+            out.push(`${h}: The VM ${n} cannot be suspended until it has up to date XenServer VM Tools.`);
+            break;
+          case "NO_HOSTS_AVAILABLE":
+            out.push(`${h}: There are no servers available to migrate the VM '${n}' to.`);
+            break;
+          case "HOST_NOT_ENOUGH_FREE_MEMORY":
+            out.push(
+              all.length === 1
+                ? `${h}: There are no servers available to migrate the VM '${n}' to.`
+                : `${name(String(v?.resident_on ?? ref))}: There is not enough memory available on other servers to migrate all the VMs off this server.`,
+            );
+            break;
+          case "VM_REQUIRES_NETWORK": {
+            const net = await call<string>(s, "network.get_name_label", String(why[2])).catch(() => String(why[2]));
+            out.push(`${h}: The VM '${n}' uses the network '${net}', which cannot be seen from all servers.`);
+            break;
+          }
+          case "VM_REQUIRES_GPU":
+            out.push(`${h}: Cannot migrate VM '${n}', because it has a virtual GPU attached and there is no suitable GPU available on other servers.`);
+            break;
+          case "VM_HAS_VGPU":
+            out.push(`${h}: The VM '${n}' has one or more virtual GPUs.`);
+            break;
+          case "OTHER_OPERATION_IN_PROGRESS":
+            out.push(`${h}: Cannot migrate VM '${n}', because it is involved in another operation currently in progress.`);
+            break;
+          default:
+            out.push(`${h}: Cannot migrate VM '${n}'`);
+        }
+      }
+      return out;
+    };
+    for (const ref of checked) blockers.push(...[...new Set(await evacProblems(ref))]);
+
+    // Checking storage connections status (PBDsPluggedCheck)
+    const seenFrom = (sr: Record<string, unknown>, host: string) =>
+      ((sr.PBDs as string[]) || []).some((p) => pbds[p]?.currently_attached && pbds[p]?.host === host);
+    for (const ref of checked) {
+      const broken = new Set<string>();
+      for (const v of Object.values(vms)) {
+        if (v.power_state !== "Running" && v.power_state !== "Paused") continue;
+        for (const b of (v.VBDs as string[]) || []) {
+          const vdi = vdis[String(vbds[b]?.VDI ?? "")];
+          const sr = vdi ? srs[String(vdi.SR)] : undefined;
+          if (!sr) continue;
+          const own = (sr.PBDs as string[]) || [];
+          const storageHost = !sr.shared && own.length === 1 ? String(pbds[own[0]]?.host ?? "") : "";
+          if ((sr.shared && !seenFrom(sr, ref)) || (!sr.shared && storageHost === ref && !seenFrom(sr, ref))) broken.add(String(sr.name_label));
+        }
+      }
+      for (const sr of broken) blockers.push(`${name(ref)}: The '${sr}' storage repository is broken.`);
+    }
+
+    // Checking host memory status: the control domain gets more memory.
+    if (o.mode === "automatic" && o.url) {
+      for (const ref of checked) {
+        const after = await dom0MemoryAfterUpgrade(s, ref, o.url);
+        if (after === null) continue;
+        const dom0 = Object.entries(vms).find(([, v]) => v.is_control_domain && v.resident_on === ref);
+        let now = 0;
+        if (dom0) {
+          now = await call<string>(s, "VM_metrics.get_memory_actual", String(dom0[1].metrics))
+            .then(Number)
+            .catch(() => Number(dom0[1].memory_dynamic_min) || 0);
+        }
+        if (after > now) warnings.push(`${name(ref)}: This server might not be able to accommodate all its VMs after the upgrade, due to an increase in Control Domain memory.`);
+      }
+    }
+
+    // Checking for deprecated storage repositories
+    if (isLive(master) && Object.values(srs).some((x) => x.type === "lvmofcoe") && (!platform || atLeast(platform, CLOUD_PLATFORM))) {
+      warnings.push(`${poolName}: Support for Software FCoE SRs has been deprecated in XenServer 8`);
+    }
+
+    const install = o.mode === "automatic" ? `Install XenServer${target ? ` ${target}` : ""}` : "Install XenServer";
+    const hosts = (pack ? [...all].sort(order) : refs).map((ref) => {
+      const st = (kind: JobStep["kind"], label: string) => ({ host: ref, hostName: name(ref), kind, label });
+      const supp = pack ? [st("supp-pack", `Install update '${pack.name}'`)] : [];
+      return {
+        ref,
+        name: name(ref),
+        isCoordinator: ref === master,
+        updates: 0,
+        from: versionText(sv(ref)),
+        steps: refs.includes(ref)
+          ? [
+              st("maintenance", "Enter maintenance mode"),
+              st("evacuate", "Migrate VMs off the host"),
+              st("upgrade", install),
+              st("pbds", "Reconnect storage"),
+              st("enable", "Exit maintenance mode"),
+              ...supp,
+            ]
+          : supp,
+      };
+    });
+    return { poolName, hosts, blockers, warnings, target, eua };
+  } finally {
+    await closePoolSession(s);
+  }
+}
+
+export async function startUpgrade(
+  hostId: string,
+  o: UpgradeOptions,
+  euaAccepted: boolean,
+  by: string,
+  onEvent: (action: string, outcome: "success" | "failure", target: string, detail?: string) => void,
+  link?: string,
+): Promise<{ job?: Job; blockers?: string[] }> {
+  const plan = await planUpgrade(hostId, o);
+  const blockers = [...plan.blockers];
+  if (plan.eua.length && !euaAccepted) blockers.push("You must accept the End User Agreement (EUA)");
+  if (blockers.length) return { blockers };
+  // The audit log tells upgrades from updates.
+  const ev = (action: string, outcome: "success" | "failure", target: string, detail?: string) =>
+    onEvent(action.replace(/^xen_update_/, "xen_upgrade_"), outcome, target, detail);
+  const job: Job = {
+    id: crypto.randomUUID(),
+    type: "upgrade",
+    hostId,
+    poolName: plan.poolName,
+    by,
+    scope: "pool",
+    createdAt: new Date().toISOString(),
+    state: "running",
+    // Every host is emptied and restarted; VMs stay where they went.
+    options: {
+      automatic: true,
+      moveVmsBack: false,
+      evacuateAlways: true,
+      vgpuShutdown: false,
+      skipFailingHosts: false,
+      mail: o.mail !== false,
+    },
+    hash: "",
+    upgrade: {
+      mode: o.mode,
+      ...(o.mode === "automatic" && o.url ? { url: maskUrl(o.url) } : {}),
+      ...(plan.target ? { target: plan.target } : {}),
+      hosts: Object.fromEntries(plan.hosts.filter((h) => h.steps.some((x) => x.kind === "upgrade")).map((h) => [h.ref, { name: h.name, from: h.from }])),
+      ...(o.suppPack ? { suppPack: { id: o.suppPack, name: getSuppPack(o.suppPack)?.name ?? "supplemental pack" } } : {}),
+    },
+    steps: plan.hosts.flatMap((h) => h.steps.map((s) => ({ ...s, id: crypto.randomUUID(), state: "todo" as StepState }))),
+    notes: plan.warnings,
+    planNotes: plan.warnings.length,
+    ...(link ? { link } : {}),
+  };
+  if (o.mode === "automatic" && o.url) upgradeUrls.set(job.id, o.url);
+  active.set(job.id, job);
+  save(job);
+  prune();
+  ev(
+    "xen_update_started",
+    "success",
+    `pool ${job.poolName}`,
+    `${o.mode === "automatic" ? `automatic, from ${job.upgrade!.url}${plan.target ? `, XenServer ${plan.target}` : ""}` : "manual"}: ${plan.hosts.map((h) => h.name).join(", ")}${job.upgrade!.suppPack ? `, then supplemental pack ${job.upgrade!.suppPack.name}` : ""}`,
+  );
+  run(job, ev).finally(() => {
+    active.delete(job.id);
+    upgradeUrls.delete(job.id);
+    // The pack's copy here is no longer needed once the upgrade has ended.
+    if (job.upgrade?.suppPack) void removeSuppPack(job.upgrade.suppPack.id);
+  });
+  return { job };
+}
+
 /** A session that survives the coordinator going away: reopened when needed. */
 class Conn {
   s: PoolSession | null = null;
@@ -921,8 +1455,8 @@ class Conn {
     markInternalTask(task);
     return awaitTask(s, task, timeout, undefined, cancelWhen);
   }
-  /** Waits until the pool answers again -- after a coordinator restart. */
-  async reconnect(deadline: number): Promise<void> {
+  /** Waits until the pool answers again -- after a coordinator restart. `tick` runs while it waits. */
+  async reconnect(deadline: number, tick: () => void = () => {}): Promise<void> {
     this.s = null;
     for (;;) {
       try {
@@ -932,6 +1466,7 @@ class Conn {
         // A host that came back with another certificate is not waited for.
         if (err instanceof CertMismatchError) throw err;
         if (Date.now() > deadline) throw new Error("The pool did not respond within the expected time");
+        tick();
         await sleep(POLL_MS);
       }
     }
@@ -979,7 +1514,7 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
     }
     job.wlbPaused = true;
     save(job);
-    onEvent("xen_update_wlb", "success", `pool ${job.poolName}`, "Workload Balancing paused for the update");
+    onEvent("xen_update_wlb", "success", `pool ${job.poolName}`, `Workload Balancing paused for the ${noun(job)}`);
   };
   /** Restarts a host's toolstack and waits until the pool counts it as online again. */
   const restartToolstack = async (step: JobStep, h: string) => {
@@ -1510,6 +2045,510 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
   };
   const after = (attempts: number) => (attempts > 1 ? ` (after ${attempts} attempts)` : "");
 
+  // ─── rolling pool upgrade ──────────────────────────────────────────────────
+  /** Members that came back with the same version: XenCenter goes on, the upgrade ends as failed. */
+  const sameVersion = new Set<string>();
+  const nameOf = (h: string) => job.upgrade?.hosts[h]?.name ?? h;
+  /** While waiting for a host: stop when asked (XenCenter's Cancel), and say so when it takes long. */
+  const waiting = (step: JobStep, text: string) => {
+    const started = Date.now();
+    let said = 0;
+    return () => {
+      if (stopping()) throw new StopRequested();
+      const n = Math.floor((Date.now() - started) / UPGRADE_SLOW_MS);
+      if (n > said) {
+        said = n;
+        step.detail = text;
+        save(job);
+      }
+    };
+  };
+  /**
+   * An administrator answers (Job.attention): restart, skip -- or, after a
+   * certificate change, continue. A stop ends the wait.
+   */
+  const askAdmin = async (step: JobStep, kind: "install" | "same-version" | "certificate", reason: string, detail: string) => {
+    const name = step.hostName ?? "";
+    job.attention = { kind, reason, hostNames: [name], coordinatorName: name, since: new Date().toISOString() };
+    const before = step.detail;
+    step.detail = detail;
+    save(job);
+    onEvent("xen_update_attention", "failure", `host ${name}`, reason);
+    if (job.options.mail) {
+      void mailJobAttention(job).then((r) => onEvent("xen_update_mail", r.sent ? "success" : "failure", `pool ${job.poolName}`, `attention needed: ${r.detail}`));
+    }
+    while (!job.attention?.confirmedBy) {
+      if (stopping()) {
+        job.attention = undefined;
+        save(job);
+        throw new StopRequested();
+      }
+      await sleep(1000);
+    }
+    const answer = { by: job.attention.confirmedBy, choice: job.attention.choice ?? "restart" };
+    job.attention = undefined;
+    step.detail = before;
+    save(job);
+    return answer;
+  };
+  const hostTime = async (h: string, key: "boot_time" | "agent_start_time") =>
+    parseFloat((await c.call<Record<string, string>>("host.get_other_config", h))[key] ?? "") || 0;
+  const bootTime = (h: string) => hostTime(h, "boot_time");
+  /**
+   * RebootPlanAction.WaitForReboot: restarts the host and waits -- without a
+   * time limit, as XenCenter -- until its boot time is a new one. The
+   * coordinator: first gone, then the pool answers again. An upgraded
+   * coordinator presenting another certificate waits for an administrator.
+   */
+  const rebootForUpgrade = async (step: JobStep, h: string, tick: () => void) => {
+    // UpgradeHostPlanAction.Upgrade: disabled before every restart (a host that started is enabled again).
+    if (await c.call<boolean>("host.get_enabled", h)) await c.call("host.disable", h);
+    await waitForReboot(step, h, tick, "boot_time", "Async.host.reboot");
+  };
+  /** WaitForReboot itself: the restart asked for, then waited for until the host's time for it is a new one. */
+  const waitForReboot = async (
+    step: JobStep,
+    h: string,
+    tick: () => void,
+    key: "boot_time" | "agent_start_time",
+    method: "Async.host.reboot" | "Async.host.restart_agent",
+  ) => {
+    const isCoordinator = (await c.call<string[]>("pool.get_all").then((p) => c.call<string>("pool.get_master", p[0]))) === h;
+    const before = await hostTime(h, key);
+    await c.call<string>(method, h).then((t) => markInternalTask(t)).catch(() => {});
+    if (isCoordinator) {
+      for (;;) {
+        try {
+          c.s = null;
+          await c.get();
+          await c.close();
+          c.s = null;
+          tick();
+          await sleep(POLL_MS);
+        } catch (err) {
+          if (err instanceof StopRequested) throw err;
+          break;
+        }
+      }
+      for (;;) {
+        try {
+          await c.reconnect(Number.MAX_SAFE_INTEGER, tick);
+          break;
+        } catch (err) {
+          if (!(err instanceof CertMismatchError)) throw err;
+          await askAdmin(
+            step,
+            "certificate",
+            `${step.hostName} presents a different certificate after the upgrade. XenMan does not connect to the pool until an administrator has reviewed and trusted it in Settings → Pools. Continue the upgrade afterwards.`,
+            "waiting for the new certificate to be trusted",
+          );
+        }
+      }
+    }
+    for (;;) {
+      const now = await hostTime(h, key).catch(() => before);
+      if (now !== before) break;
+      tick();
+      await sleep(POLL_MS);
+    }
+  };
+  /**
+   * Host.CheckAndPlugPBDs, for every host of the pool: 120 seconds for its
+   * storage to be plugged once the host is enabled, then what is not is
+   * plugged. The tools SR is left alone. Failures are said, not fatal.
+   */
+  const checkAndPlugPbds = async (step: JobStep) => end(step, "done", await plugPbds());
+  /** CheckAndPlugPBDs for the given hosts (all of the pool by default); says what it plugged or could not. */
+  const plugPbds = async (only?: string[]): Promise<string | undefined> => {
+    const failed: string[] = [];
+    let plugged = 0;
+    for (const host of only ?? (await c.call<string[]>("host.get_all"))) {
+      const unplugged = async () => {
+        const [pbds, srs] = await Promise.all([c.call<Recs>("PBD.get_all_records"), c.call<Recs>("SR.get_all_records")]);
+        return Object.entries(pbds).filter(([, p]) => p.host === host && !p.currently_attached && !srs[String(p.SR)]?.is_tools_sr);
+      };
+      const until = Date.now() + PBD_WAIT_MS;
+      let left = await unplugged();
+      while (Date.now() < until) {
+        if ((await c.call<boolean>("host.get_enabled", host).catch(() => false)) && !(left = await unplugged()).length) break;
+        await sleep(Math.min(1000, PBD_WAIT_MS));
+      }
+      left = await unplugged();
+      for (const [ref, p] of left) {
+        try {
+          await c.call("PBD.plug", ref);
+          plugged++;
+        } catch (err) {
+          const sr = await c.call<string>("SR.get_name_label", String(p.SR)).catch(() => "storage");
+          failed.push(`${sr} on ${await c.call<string>("host.get_name_label", host).catch(() => host)} (${friendlyXapiError(err)})`);
+        }
+      }
+    }
+    return failed.length ? `not plugged: ${failed.join(", ")}` : plugged ? `${plugged} storage connection${plugged === 1 ? "" : "s"} plugged` : undefined;
+  };
+  /**
+   * UpgradeAutomatedHostPlanAction / UpgradeManualHostPlanAction. Returns
+   * false when the host was skipped or came back unchanged (a member): its
+   * other steps go on, as in XenCenter.
+   */
+  const upgradeHost = async (step: JobStep, h: string): Promise<boolean> => {
+    const info = job.upgrade!;
+    const isCoordinator = (await c.call<string[]>("pool.get_all").then((p) => c.call<string>("pool.get_master", p[0]))) === h;
+    const before = versionKey(await c.call<Record<string, unknown>>("host.get_software_version", h));
+    const product = info.target ? `XenServer ${info.target}` : "XenServer";
+    const installing = () => {
+      step.detail = `installing ${product}`;
+      save(job);
+    };
+    const tick = () =>
+      waiting(
+        step,
+        `still waiting for the installation of ${product} on '${step.hostName}' to complete. Check the server console for possible errors. Keep waiting if the installation is still running`,
+      );
+    if (info.mode === "automatic") {
+      const url = upgradeUrls.get(job.id);
+      if (!url) throw new Error("The location of the installation files is no longer known. Start the upgrade again");
+      await prepareHost(await c.get(), h, url);
+      installing();
+      await rebootForUpgrade(step, h, tick());
+    } else {
+      // Reboot Now, or Skip This Server.
+      const first = await askAdmin(
+        step,
+        "install",
+        `To install the XenServer upgrade on ${step.hostName}, follow these steps:\n` +
+          "1. Insert the XenServer installation media in the server or set up a PXE network boot.\n" +
+          "2. Click Restart Host to restart the server and begin the installation.\n" +
+          "3. Go to the server's console and follow the on-screen instructions to install the upgrade.\n" +
+          "To skip this server and continue to the next server in the pool, click Skip Host. Running a pool with servers on different versions of XenServer is not supported, so upgrade servers that are skipped as soon as possible afterwards.",
+        "waiting for an administrator to restart the host into the installer",
+      );
+      if (first.choice === "skip") {
+        if (isCoordinator) throw new Error("User canceled. Coordinator needs to be upgraded first");
+        info.hosts[h] = { ...info.hosts[h], skipped: true };
+        end(step, "skipped", `skipped by ${first.by}`);
+        return false;
+      }
+      for (;;) {
+        installing();
+        await rebootForUpgrade(step, h, tick());
+        const now = versionKey(await c.call<Record<string, unknown>>("host.get_software_version", h));
+        if (now !== before) break;
+        const again = await askAdmin(
+          step,
+          "same-version",
+          `Upgrade failed. The server '${step.hostName}' has rebooted with the same version. Check the boot order in the server and reboot again.`,
+          "waiting for an administrator: the host restarted with the same version",
+        );
+        if (again.choice === "skip") {
+          if (isCoordinator) throw new Error("Upgrade failed. The server rebooted with the same version");
+          info.hosts[h] = { ...info.hosts[h], skipped: true };
+          end(step, "skipped", `skipped by ${again.by}`);
+          return false;
+        }
+      }
+    }
+    const sv = await c.call<Record<string, unknown>>("host.get_software_version", h);
+    if (versionKey(sv) === before) {
+      // Automatic mode: the coordinator ends the upgrade; a member does not.
+      if (isCoordinator) throw new Error("Rebooted with the same version");
+      sameVersion.add(h);
+      end(step, "failed", "Rebooted with the same version");
+      return false;
+    }
+    info.hosts[h] = { ...info.hosts[h], to: versionText(sv) };
+    end(step, "done", `upgraded to ${versionText(sv)}`);
+    return true;
+  };
+  /** HostPlanAction.WaitForHostToBecomeEnabled: 60 tries, 5 seconds apart. */
+  const enableAfterUpgrade = async (h: string) => {
+    for (let tries = 1; !(await c.call<boolean>("host.get_enabled", h).catch(() => false)); tries++) {
+      await sleep(ENABLE_WAIT_MS);
+      try {
+        await c.call("host.enable", h);
+      } catch (err) {
+        if (tries > ENABLE_TRIES) throw err;
+      }
+    }
+  };
+  /** EvacuateHostPlanAction: the running VMs moved off in one evacuation, its failures as XenCenter says them. */
+  const evacuateForUpgrade = async (step: JobStep, h: string) => {
+    const running = await evacuateCore(step, h);
+    end(step, "done", running ? `${running} VM${running === 1 ? "" : "s"} migrated` : "no running VMs");
+  };
+  /** HostPlanAction.EvacuateHost after the host is disabled: how many VMs it moved. */
+  const evacuateCore = async (step: JobStep, h: string): Promise<number> => {
+    const resident = await c.call<string[]>("host.get_resident_VMs", h);
+    let running = 0;
+    for (const vm of resident) {
+      const rec = await c.call<Record<string, unknown>>("VM.get_record", vm).catch(() => null);
+      if (rec && !rec.is_control_domain && rec.power_state === "Running") running++;
+    }
+    if (!running) return 0;
+    const name = step.hostName;
+    try {
+      await c.task("Async.host.evacuate", 7 * 24 * 3600 * 1000, h);
+    } catch (err) {
+      const code = err instanceof Error ? err.message : "";
+      const data = err instanceof XenApiError ? (err.data ?? []).map(String) : [];
+      if (code === "HOST_NOT_ENOUGH_FREE_MEMORY") {
+        throw new Error(
+          `Server '${name}' could not be evacuated because there was not enough free memory on the other servers to migrate all the VMs from this server. Please suspend or shut down some VMs and then start the upgrade again to resume the process`,
+        );
+      }
+      if (code === "NO_HOSTS_AVAILABLE") {
+        const recs = await c.call<Recs>("host.get_all_records").catch(() => ({}) as Recs);
+        if (Object.values(recs).some((r) => ((r.updates_requiring_reboot as unknown[]) || []).length > 0 && !r.enabled)) {
+          throw new Error(
+            `Server '${name}' could not be evacuated because there were no servers available to accommodate all the VMs being migrated from this server. Please reboot the other servers that are pending a reboot following the update installation, and then start the upgrade again to resume the process`,
+          );
+        }
+      }
+      if (code === "VM_LACKS_FEATURE" && data[0]) {
+        const vm = await c.call<string>("VM.get_name_label", data[0]).catch(() => null);
+        if (vm) throw new Error(`Server '${name}' could not be evacuated because VM '${vm}' lacks the feature the attempted operation needs`);
+      }
+      throw err;
+    }
+    return running;
+  };
+  /** Pool.HostsToUpgrade at the time the host's turn comes: one already on the new version is skipped. */
+  const alreadyUpgraded = async (h: string) => {
+    const recs = await c.call<Recs>("host.get_all_records");
+    const master = await c.call<string[]>("pool.get_all").then((p) => c.call<string>("pool.get_master", p[0]));
+    const key = (r: string) => versionKey(recs[r]?.software_version as Record<string, unknown> | undefined);
+    if (h === master) return Object.keys(recs).some((r) => key(r) !== key(master));
+    return key(h) === key(master);
+  };
+
+  // ── The supplemental pack: RpuUploadAndApplySuppPackPlanAction, per host after its upgrade ──
+  /** The pack as an update of the pool, once uploaded to the coordinator. */
+  let suppUpdate: string | null = null;
+  /** HostsThatWillRequireReboot: hosts where the pack did not take effect as a live patch. */
+  const needReboot = new Set<string>();
+  /** The VMs each vm-reboot step reboots (RebootVMsPlanAction), as they were when the pack was installed. */
+  const vmsToReboot = new Map<string, string[]>();
+  const say = (step: JobStep, text: string) => {
+    step.detail = text;
+    save(job);
+  };
+  /**
+   * UploadSupplementalPackAction (XenServer 7.1 and later): the file to a
+   * temporary disk on an SR the coordinator sees, then introduced as an update.
+   */
+  const uploadSuppPack = async (step: JobStep): Promise<string> => {
+    const pack = job.upgrade!.suppPack!;
+    const file = suppPackFile(pack.id);
+    if (!file) throw new Error("The supplemental pack is no longer available in XenMan. Start the upgrade again and select the file.");
+    const size = (await fs.promises.stat(file)).size;
+    const s = await c.get();
+    const [pools, srs, pbds, sms, hostRecs] = await Promise.all([
+      c.call<Recs>("pool.get_all_records"),
+      c.call<Recs>("SR.get_all_records"),
+      c.call<Recs>("PBD.get_all_records"),
+      c.call<Recs>("SM.get_all_records"),
+      c.call<Recs>("host.get_all_records"),
+    ]);
+    const pool = Object.values(pools)[0] ?? {};
+    const coordinator = String(pool.master ?? "");
+    // SelectTargetSr: one the coordinator sees with room for the file -- the default SR, else a shared one, else any.
+    const canStore = (ref: string) => {
+      const sr = srs[ref];
+      // SupportsVdiCreate: not an ISO library, not memory, and its driver creates disks.
+      if (!sr || sr.content_type === "iso" || sr.type === "tmpfs") return false;
+      const sm = Object.values(sms).find((m) => m.type === sr.type);
+      if (!((sm?.capabilities as string[]) || []).includes("VDI_CREATE")) return false;
+      if (Number(sr.physical_size) - Number(sr.physical_utilisation) < size) return false;
+      return ((sr.PBDs as string[]) || []).some((p) => pbds[p]?.currently_attached && pbds[p]?.host === coordinator);
+    };
+    const visible = Object.keys(srs).filter(canStore);
+    const def = String(pool.default_SR ?? "");
+    const srRef = visible.includes(def) ? def : (visible.find((r) => srs[r].shared) ?? visible[0]);
+    if (!srRef) throw new Error("Could not locate an appropriate SR to upload the update. Your SRs may be detached or have insufficient space.");
+    const srName = String(srs[srRef].name_label ?? "");
+    say(step, `uploading update '${pack.name}' to '${srName}'`);
+    const vdi = await c.call<string>("VDI.create", {
+      SR: srRef,
+      name_label: pack.name,
+      name_description: "Temporary virtual disk used for the installation of an update",
+      virtual_size: String(size),
+      type: "user",
+      sharable: false,
+      read_only: false,
+      other_config: { supp_pack_iso: "true" },
+      sm_config: { vmhint: "" },
+      xenstore_data: {},
+      tags: [],
+    });
+    const destroyVdi = () => c.call("VDI.destroy", vdi).catch(() => {});
+    // To the SR's own host, else to the coordinator; behind NAT at the address it is reached at.
+    const own = (srs[srRef].PBDs as string[]) || [];
+    const storageHost = !srs[srRef].shared && own.length === 1 ? String(pbds[own[0]]?.host ?? "") : "";
+    const at = storageHost && hostRecs[storageHost]?.address ? reachableAt(job.hostId, String(hostRecs[storageHost].address)) : null;
+    const address = at?.host || s.address;
+    const port = at?.port ?? s.port;
+    const task = await c.call<string>("task.create", "put_import_raw_vdi_task", address);
+    markInternalTask(task);
+    const host = address.includes(":") && !address.startsWith("[") ? `[${address}]` : address;
+    const url = `${s.useSsl ? "https" : "http"}://${host}:${port}/import_raw_vdi?${new URLSearchParams({ task_id: task, session_id: s.session, vdi })}`;
+    let sent = 0;
+    let shown = Date.now();
+    const body = fs.createReadStream(file);
+    body.on("data", (chunk) => {
+      sent += chunk.length;
+      if (Date.now() - shown < 5000) return;
+      shown = Date.now();
+      say(step, `uploading update '${pack.name}' to '${srName}' (${sizeText(sent)} of ${sizeText(size)})`);
+    });
+    try {
+      const answer = await xenPutStream(url, body, size, job.hostId);
+      if (answer.status >= 400) throw new Error(`The server refused the upload (HTTP ${answer.status})`);
+      await awaitTask(s, task, SUPP_UPLOAD_MS);
+    } catch (err) {
+      await c.call("task.cancel", task).catch(() => {});
+      await destroyVdi();
+      throw err;
+    }
+    // Pool_update.introduce; an update there already is taken as it is.
+    try {
+      return await c.call<string>("pool_update.introduce", vdi);
+    } catch (err) {
+      await destroyVdi();
+      if (err instanceof XenApiError && err.message === "UPDATE_ALREADY_EXISTS" && err.data?.[0]) {
+        const found = await c.call<string>("pool_update.get_by_uuid", String(err.data[0])).catch(() => null);
+        if (found) return found;
+        throw new Error("Upload error. The patch was uploaded, but it cannot be found on the host.");
+      }
+      throw err;
+    }
+  };
+  /** RemoveSuppPackFromCoordinator, after the last host: cleaned from the pool, destroyed if no host has it. */
+  const removeSuppPackFromPool = async (step: JobStep) => {
+    if (!suppUpdate) return;
+    const upd = suppUpdate;
+    say(step, `removing update file ${job.upgrade!.suppPack!.name}`);
+    try {
+      await c.call("pool_update.pool_clean", upd);
+      const hosts = await c.call<Recs>("host.get_all_records");
+      if (!Object.values(hosts).some((r) => ((r.updates as string[]) || []).includes(upd))) await c.call("pool_update.destroy", upd);
+      suppUpdate = null;
+    } catch {
+      // as in XenCenter: only logged there
+    }
+  };
+  /** PBD.CheckPlugPBDsForVMs: the storage of these VMs, plugged within 2 minutes or plugged now. */
+  const plugPbdsForVms = async (vms: string[]) => {
+    if (!vms.length) return;
+    const [vbds, vdis, srs] = await Promise.all([c.call<Recs>("VBD.get_all_records"), c.call<Recs>("VDI.get_all_records"), c.call<Recs>("SR.get_all_records")]);
+    const want = new Set<string>();
+    for (const vm of vms) {
+      for (const [, b] of Object.entries(vbds).filter(([, b]) => b.VM === vm)) {
+        const sr = srs[String(vdis[String(b.VDI)]?.SR ?? "")];
+        for (const p of (sr?.PBDs as string[]) || []) want.add(p);
+      }
+    }
+    for (const pbd of want) {
+      const until = Date.now() + PBD_WAIT_MS;
+      let attached = false;
+      while (!(attached = await c.call<boolean>("PBD.get_currently_attached", pbd).catch(() => false)) && Date.now() < until) {
+        await sleep(Math.min(1000, PBD_WAIT_MS));
+      }
+      if (!attached) await c.call("PBD.plug", pbd);
+    }
+  };
+  /** HostPlanAction.EvacuateHost: disabled, then its running VMs moved off. */
+  const evacuateHost = async (step: JobStep, h: string) => {
+    if (await c.call<boolean>("host.get_enabled", h)) {
+      say(step, `'${step.hostName}' is entering maintenance mode`);
+      await c.call("host.disable", h);
+    }
+    const vms = await runningVms(h);
+    if (!vms.length) return;
+    await plugPbdsForVms(vms.map((v) => v.ref));
+    say(step, `migrating VMs off server '${step.hostName}'`);
+    await evacuateCore(step, h);
+  };
+  /** Host.GetRunningVMs: the real VMs resident on the host, and whether each is HVM. */
+  const runningVms = async (h: string) => {
+    const out: { ref: string; hvm: boolean }[] = [];
+    for (const vm of await c.call<string[]>("host.get_resident_VMs", h)) {
+      const r = await c.call<Record<string, unknown>>("VM.get_record", vm).catch(() => null);
+      if (r && !r.is_a_snapshot && !r.is_a_template && !r.is_control_domain) out.push({ ref: vm, hvm: String(r.HVM_boot_policy ?? "") !== "" });
+    }
+    return out;
+  };
+  /**
+   * The pack on one host: uploaded once (the first host), pre-checked,
+   * installed -- the host emptied first when a restart will follow -- and
+   * what the update asks for afterwards added as steps of its own. After
+   * the last host the update is removed from the pool.
+   */
+  const installSuppPack = async (step: JobStep, h: string, at: number) => {
+    const info = job.upgrade!;
+    const name = info.suppPack!.name;
+    const last = [...job.steps].reverse().find((x) => x.kind === "supp-pack")?.id === step.id;
+    // A host not upgraded (skipped, or back with the same version) would refuse
+    // an update for the new version: left out, as XenCenter's Skip would.
+    if (info.hosts[h]?.skipped || sameVersion.has(h)) {
+      if (last) await removeSuppPackFromPool(step);
+      end(step, "skipped", "the host was not upgraded");
+      return;
+    }
+    if (!suppUpdate) suppUpdate = await uploadSuppPack(step);
+    const upd = suppUpdate;
+    const rec = await c.call<Record<string, unknown>>("pool_update.get_record", upd);
+    const guidance = (rec.after_apply_guidance as string[]) || [];
+    // PatchPrecheckCheck
+    say(step, `pre-check for ${name} in ${step.hostName}`);
+    let done: string;
+    if (((await c.call<string[]>("host.get_updates", h).catch(() => [] as string[])) || []).includes(upd)) {
+      done = `already applied on ${step.hostName}`;
+    } else {
+      const live = await c.call<boolean>("host_metrics.get_live", await c.call<string>("host.get_metrics", h)).catch(() => false);
+      if (!live) throw new Error(`${step.hostName}: Check skipped because the server is unreachable.`);
+      let status: string;
+      try {
+        status = await c.call<string>("pool_update.precheck", upd, h);
+      } catch (err) {
+        throw new Error(precheckProblem(err, step.hostName ?? h, String(rec.name_label ?? name)));
+      }
+      if (status !== "ok_livepatch_complete") needReboot.add(h);
+      // IsHostRebootRequiredForUpdate: emptied before the update, the restart comes after it.
+      if (guidance.includes("restartHost") && status !== "ok_livepatch_complete") await evacuateHost(step, h);
+      say(step, `installing update ${name} on ${step.hostName}`);
+      try {
+        await c.task("Async.pool_update.apply", APPLY_MS, upd, h);
+        done = "installed";
+      } catch (err) {
+        if (!(err instanceof Error && err.message === "UPDATE_ALREADY_APPLIED")) throw err;
+        done = `already applied on ${step.hostName}`;
+      }
+    }
+    // AfterApplySuppPack: what the update asks for, one step of each kind, a
+    // host restart first; a toolstack restart is dropped when the host restarts.
+    const vms = await runningVms(h);
+    const mk = (kind: JobStep["kind"], label: string): JobStep => ({ id: crypto.randomUUID(), host: h, hostName: step.hostName, kind, label, state: "todo" });
+    const after: JobStep[] = [];
+    for (const g of guidance) {
+      if (g === "restartHost" && !after.some((x) => x.kind === "reboot")) after.push(mk("reboot", "Restart host"));
+      if (g === "restartXAPI" && !after.some((x) => x.kind === "toolstack")) after.push(mk("toolstack", "Restart toolstack"));
+      if ((g === "restartHVM" || g === "restartPV") && !after.some((x) => x.kind === "vm-reboot")) {
+        const which = vms.filter((v) => v.hvm === (g === "restartHVM")).map((v) => v.ref);
+        const x = mk("vm-reboot", `Reboot ${which.length} VM${which.length === 1 ? "" : "s"}`);
+        vmsToReboot.set(x.id, which);
+        after.push(x);
+      }
+    }
+    const restart = after.find((x) => x.kind === "reboot");
+    const ordered = [
+      ...(restart ? [restart] : []),
+      ...after.filter((x) => x.kind !== "reboot" && !(x.kind === "toolstack" && restart && needReboot.has(h))),
+    ];
+    job.steps.splice(at + 1, 0, ...ordered);
+    if (last) await removeSuppPackFromPool(step);
+    end(step, "done", done);
+  };
+
   /** Takes a host out of maintenance mode, once its restarted toolstack lets it. */
   const enableHost = async (step: JobStep, h: string) => {
     // After a toolstack or host restart XAPI answers before it is ready
@@ -1653,7 +2692,8 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
     const enableOf = (h: string | null) => job.steps.find((x) => x.host === h && x.kind === "enable");
     const current = job.steps.find((s) => s.kind === "maintenance" && s.state !== "todo" && enableOf(s.host)?.state === "todo");
     // An install is never cut short: one not done did not start.
-    const notUpdated = [...new Set(job.steps.filter((s) => s.kind === "apply" && s.state !== "done").map((s) => s.hostName ?? s.host))];
+    const install = job.type === "upgrade" ? "upgrade" : "apply";
+    const notUpdated = [...new Set(job.steps.filter((s) => s.kind === install && s.state !== "done").map((s) => s.hostName ?? s.host))];
     for (const s of job.steps) if (s.state === "todo" && s !== enableOf(current?.host ?? null)) s.state = "skipped";
 
     if (current) {
@@ -1677,7 +2717,7 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
         }
       }
     }
-    if (notUpdated.length) job.notes.push(`Not updated: ${notUpdated.join(", ")}.`);
+    if (notUpdated.length) job.notes.push(`Not ${job.type === "upgrade" ? "upgraded" : "updated"}: ${notUpdated.join(", ")}.`);
     await startWhatCan();
     const away: string[] = [];
     for (const [vm, from] of home) {
@@ -1718,6 +2758,17 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
       try {
       switch (step.kind) {
         case "maintenance": {
+          if (job.type === "upgrade") {
+            // SkipInitialPlanActions: a host upgraded meanwhile is left alone.
+            if (await alreadyUpgraded(h)) {
+              // The supplemental pack still comes (DoAfterInitialPlanActions runs for every host).
+              for (const x of job.steps) if (x.host === h && x.state === "todo" && x.kind !== "supp-pack") x.state = "skipped";
+              end(step, "skipped", "already upgraded");
+              continue steps;
+            }
+            if (await c.call<boolean>("host.get_enabled", h)) await c.call("host.disable", h);
+            break;
+          }
           // Checked again now, before this host changes at all: the plan saw
           // the pool as it was, and hosts before this one have moved VMs.
           if (job.steps.some((x) => x.host === h && x.kind === "evacuate")) {
@@ -1760,6 +2811,10 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
           continue steps;
         }
         case "evacuate": {
+          if (job.type === "upgrade") {
+            await evacuateForUpgrade(step, h);
+            continue steps;
+          }
           // A host still blocked by an evacuation cancelled earlier cannot take VMs.
           await released(step);
           const resident = await c.call<string[]>("host.get_resident_VMs", h);
@@ -1832,10 +2887,37 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
           break;
         }
         case "toolstack":
+          if (job.type === "upgrade") {
+            // RestartAgentPlanAction, as the supplemental pack asks: restarted, then up to 5 minutes for the host to be enabled.
+            say(step, `restarting toolstack in ${step.hostName}`);
+            await waitForReboot(step, h, () => {}, "agent_start_time", "Async.host.restart_agent");
+            for (let tries = 1; tries <= ENABLE_TRIES && !(await c.call<boolean>("host.get_enabled", h).catch(() => false)); tries++) await sleep(ENABLE_WAIT_MS);
+            step.detail = undefined;
+            end(step, "done");
+            continue steps;
+          }
           await restartToolstack(step, h);
           await gpusReady(step, h);
           break;
         case "reboot": {
+          if (job.type === "upgrade") {
+            // RestartHostPlanAction (enable only): not when the update took effect as a live patch.
+            if (!needReboot.has(h)) {
+              end(step, "skipped", "not required");
+              continue steps;
+            }
+            await evacuateHost(step, h);
+            say(step, `rebooting ${step.hostName}`);
+            await rebootForUpgrade(step, h, () => {});
+            // Its storage plugged, on this host only.
+            say(step, "reconnecting storage");
+            const plugged = await plugPbds([h]);
+            await enableAfterUpgrade(h);
+            needReboot.delete(h);
+            step.detail = undefined;
+            end(step, "done", plugged);
+            continue steps;
+          }
           const pool = (await c.call<string[]>("pool.get_all"))[0];
           const isCoordinator = (await c.call<string>("pool.get_master", pool)) === h;
           const metrics = await c.call<string>("host.get_metrics", h);
@@ -1875,8 +2957,29 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
           break;
         }
         case "enable":
-          await enableHost(step, h);
+          if (job.type === "upgrade") await enableAfterUpgrade(h);
+          else await enableHost(step, h);
           break;
+        case "upgrade":
+          await upgradeHost(step, h);
+          continue steps;
+        case "pbds":
+          await checkAndPlugPbds(step);
+          continue steps;
+        case "supp-pack":
+          await installSuppPack(step, h, job.steps.indexOf(step));
+          continue steps;
+        case "vm-reboot": {
+          // RebootVMsPlanAction: their storage plugged, then one clean reboot after the other.
+          const vms = vmsToReboot.get(step.id) ?? [];
+          await plugPbdsForVms(vms);
+          for (const vm of vms) {
+            say(step, `rebooting VM ${await c.call<string>("VM.get_name_label", vm).catch(() => vm)}`);
+            await c.task("Async.VM.clean_reboot", VM_REBOOT_MS, vm);
+          }
+          end(step, "done", vms.length ? `${vms.length} VM${vms.length === 1 ? "" : "s"} rebooted` : "no VMs to reboot");
+          continue steps;
+        }
         case "vms-back": {
           // Not to a host XenServer still blocks: asked about once, not refused VM by VM.
           await released(step);
@@ -2034,6 +3137,16 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
     // A host left in maintenance mode for its restart keeps its VMs off.
     const off = leftOffNote(job);
     if (off) job.notes.push(off);
+    if (sameVersion.size) {
+      // XenCenter went on with the other hosts; the upgrade did not succeed for these.
+      job.state = "failed";
+      job.error = `Upgrade failed on ${[...sameVersion].map(nameOf).join(", ")}: rebooted with the same version.`;
+      job.finishedAt = new Date().toISOString();
+      save(job);
+      onEvent("xen_update_finished", "failure", `pool ${job.poolName}`, job.error);
+      mailEnd();
+      return;
+    }
     if (unresolved.size) {
       // Per host still not done: why, the last time.
       const left = [...unresolved].map((h) => [...(job.skipped ?? [])].reverse().find((x) => x.host === h)!).filter(Boolean);
@@ -2069,7 +3182,7 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
     let restored = false;
     if (running?.host && ["maintenance", "vgpu-off", "evacuate"].includes(running.kind)) {
       const h = running.host;
-      const installed = job.steps.some((x) => x.host === h && x.kind === "apply" && x.state === "done");
+      const installed = job.steps.some((x) => x.host === h && (x.kind === "apply" || x.kind === "upgrade") && x.state === "done");
       const disabled = !(await c.call<boolean>("host.get_enabled", h).catch(() => true));
       if (!installed && disabled) {
         try {
@@ -2102,7 +3215,7 @@ async function run(job: Job, onEvent: (action: string, outcome: "success" | "fai
         const [p] = await c.call<string[]>("pool.get_all");
         await c.call("pool.set_wlb_enabled", p, true);
         job.wlbPaused = false;
-        onEvent("xen_update_wlb", "success", `pool ${job.poolName}`, "Workload Balancing resumed after the update");
+        onEvent("xen_update_wlb", "success", `pool ${job.poolName}`, `Workload Balancing resumed after the ${noun(job)}`);
       } catch (e) {
         job.notes.push(`Workload Balancing could not be resumed (${friendlyXapiError(e)}). Resume it on the pool's WLB tab.`);
         onEvent("xen_update_wlb", "failure", `pool ${job.poolName}`, `Workload Balancing not resumed: ${friendlyXapiError(e)}`);

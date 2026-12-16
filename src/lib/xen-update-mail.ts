@@ -42,11 +42,21 @@ function groups(job: Job): { name: string; host: boolean; steps: JobStep[] }[] {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const upgrade = (job: Job) => job.type === "upgrade";
+/** "update" or "upgrade", as the mail and report say it. */
+const word = (job: Job) => (upgrade(job) ? "upgrade" : "update");
 const updatesOf = (steps: JobStep[]) => Number(/(\d+) update/.exec(steps.find((s) => s.kind === "apply")?.label ?? "")?.[1] ?? 0);
 
 /** One line for the hosts that went through: how many, with how many updates, restarted or not. */
 function summary(job: Job, hosts: { name: string; steps: JobStep[] }[], ok: { name: string; steps: JobStep[] }[]): string {
   if (!hosts.length) return "";
+  if (upgrade(job)) {
+    const done = Object.values(job.upgrade?.hosts ?? {}).filter((x) => x.to);
+    const to = [...new Set(done.map((x) => x.to))];
+    if (!done.length) return `No host was upgraded (of ${hosts.length}).`;
+    const who = done.length === hosts.length ? (hosts.length === 1 ? done[0].name : plural(hosts.length, "host")) : `${done.length} of ${hosts.length} hosts`;
+    return `${who} upgraded${to.length === 1 ? ` to ${to[0]}` : ""}.`;
+  }
   if (!ok.length) return `No host was updated (of ${hosts.length}).`;
   const counts = new Set(ok.map((g) => updatesOf(g.steps)).filter((n) => n > 0));
   const each = counts.size === 1 ? [...counts][0] : null;
@@ -117,6 +127,7 @@ function facts(job: Job, o: Outcome): [string, string][] {
     ["Started", formatDateTime(job.createdAt, fmt, { seconds: false })],
     ...(job.finishedAt ? ([["Ended", `${formatDateTime(job.finishedAt, fmt, { seconds: false })}${duration(job) ? ` (${duration(job)})` : ""}`]] as [string, string][]) : []),
     ...(job.stopRequested ? ([["Stopped by", job.stopRequested.by]] as [string, string][]) : []),
+    ...(upgrade(job) ? ([["Mode", job.upgrade?.mode === "manual" ? "Manual" : `Automatic${job.upgrade?.url ? `, ${job.upgrade.url}` : ""}`]] as [string, string][]) : []),
     ...(hosts.length ? ([["Hosts", summary(job, hosts, ok)]] as [string, string][]) : []),
     ["Attention", o.attention.length ? `${plural(o.attention.length, "item")}, see the attached report` : "None"],
   ];
@@ -130,17 +141,36 @@ export function updateReport(job: Job): { filename: string; content: Buffer } {
   const o = outcome(job);
   const fmt = serverDateFormat();
   const doc = new PdfReport({
-    title: `XenMan · XenServer update report · ${job.poolName}`,
+    title: `XenMan · XenServer ${word(job)} report · ${job.poolName}`,
     footer: `Created ${formatDateTime(new Date().toISOString(), fmt, { seconds: false })} by XenMan`,
   });
   const t = TONE[o.tone];
-  doc.banner(`Update ${o.status.toLowerCase()}`, `Pool ${job.poolName}`, t.pdfFill, t.pdfInk);
+  doc.banner(`${upgrade(job) ? "Rolling pool upgrade" : "Update"} ${o.status.toLowerCase()}`, `Pool ${job.poolName}`, t.pdfFill, t.pdfInk);
 
   doc.heading("Summary");
   doc.keyValues(facts(job, o).map(([k, v]) => (k === "Attention" ? [k, o.attention.length ? plural(o.attention.length, "item") : "None"] : [k, v])));
 
   const hosts = groups(job).filter((g) => g.host);
-  if (hosts.length) {
+  if (hosts.length && upgrade(job)) {
+    doc.heading("Hosts");
+    doc.table(
+      [
+        { header: "Host", width: 3.2 },
+        { header: "From", width: 2.4 },
+        { header: "To", width: 2.4 },
+        { header: "Result", width: 2.4 },
+      ],
+      Object.values(job.upgrade?.hosts ?? {}).map((x) => {
+        const g = hosts.find((y) => y.name === x.name);
+        const failed = g?.steps.some((s) => s.state === "failed") ?? false;
+        const result = x.to ? (failed ? "Upgraded, with errors" : "Upgraded") : x.skipped ? "Skipped" : failed ? "Failed" : "Not upgraded";
+        return {
+          cells: [x.name, x.from, x.to ?? "-", result],
+          color: x.to && !failed ? TONE.ok.pdfInk : failed ? TONE.bad.pdfInk : TONE.warn.pdfInk,
+        };
+      }),
+    );
+  } else if (hosts.length) {
     doc.heading("Hosts");
     doc.table(
       [
@@ -188,7 +218,7 @@ export function updateReport(job: Job): { filename: string; content: Buffer } {
   }
   if (job.link) doc.paragraph(`Every step in XenMan: ${job.link}`, { size: 9, color: [113, 113, 122] });
 
-  return { filename: `XenMan-Update-Report_${fileSafe(job.poolName)}_${fileDate(job.finishedAt ?? job.createdAt)}.pdf`, content: doc.render() };
+  return { filename: `XenMan-${upgrade(job) ? "Upgrade" : "Update"}-Report_${fileSafe(job.poolName)}_${fileDate(job.finishedAt ?? job.createdAt)}.pdf`, content: doc.render() };
 }
 
 /** A short mail in a fixed layout: a title with its status, key facts, a button. */
@@ -214,8 +244,10 @@ ${button ? `<p style="margin:20px 0 4px"><a href="${esc(button.href)}" style="di
 
 export function jobMail(job: Job): { subject: string; text: string; html: string; attachments: { filename: string; content: Buffer; contentType: string }[] } {
   const o = outcome(job);
-  const title = `XenServer update ${o.status.toLowerCase()}`;
-  const subject = `XenMan: XenServer update of pool ${job.poolName} ${o.status.toLowerCase()}`;
+  const title = upgrade(job) ? `Rolling pool upgrade ${o.status.toLowerCase()}` : `XenServer update ${o.status.toLowerCase()}`;
+  const subject = upgrade(job)
+    ? `XenMan: rolling pool upgrade of pool ${job.poolName} ${o.status.toLowerCase()}`
+    : `XenMan: XenServer update of pool ${job.poolName} ${o.status.toLowerCase()}`;
   const rows = facts(job, o);
   const report = updateReport(job);
   const text = [
@@ -236,14 +268,21 @@ export function jobMail(job: Job): { subject: string; text: string; html: string
  */
 export function attentionMail(job: Job): { subject: string; text: string; html: string } {
   const a = job.attention!;
-  const subject = `XenMan: action required, update of pool ${job.poolName} paused`;
-  const title = "XenServer update paused";
+  const subject = `XenMan: action required, ${upgrade(job) ? "rolling pool upgrade" : "update"} of pool ${job.poolName} paused`;
+  const title = upgrade(job) ? "Rolling pool upgrade paused" : "XenServer update paused";
   const rows: [string, string][] = [
     ["Pool", job.poolName],
     ["Started by", job.by],
     ["Paused since", formatDateTime(a.since, serverDateFormat(), { seconds: false })],
     ["Reason", a.reason],
-    ["Action", `Restart the toolstack of ${a.coordinatorName} and continue, or stop the update.`],
+    [
+      "Action",
+      a.kind === "install" || a.kind === "same-version"
+        ? `Restart ${a.hostNames.join(", ")} or skip it, or stop the upgrade.`
+        : a.kind === "certificate"
+          ? "Trust the new certificate, then continue the upgrade, or stop it."
+          : `Restart the toolstack of ${a.coordinatorName} and continue, or stop the update.`,
+    ],
   ];
   const text = [title, "", ...rows.map(([k, v]) => `${k.padEnd(13)} ${v}`), ...(job.link ? ["", `Open in XenMan: ${job.link}`] : [])].join("\n");
   const html = layout(title, "warn", "Action required", rows, job.link ? { href: job.link, label: "Open in XenMan" } : undefined);

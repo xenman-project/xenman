@@ -36,6 +36,7 @@ vnc-proxy
 wlb
 xen-network
 xen-update-jobs
+rpu
 xen-updates
 xu-mail
 os-schedule

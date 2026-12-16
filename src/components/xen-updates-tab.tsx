@@ -17,11 +17,14 @@ import {
   RefreshCw,
   RotateCcw,
   Settings2,
+  SkipForward,
+  ArrowUpCircle,
   ShieldAlert,
   Square,
   XCircle,
 } from "lucide-react";
 import { XenUpdateDialog } from "@/components/xen-update-dialog";
+import { RollingUpgradeDialog } from "@/components/rolling-upgrade-dialog";
 import { XenUpdatesConfigDialog, type UpdateConfig } from "@/components/xen-updates-config-dialog";
 import {
   AlertDialog,
@@ -99,6 +102,8 @@ interface JobStep {
 
 interface Job {
   id: string;
+  /** Older jobs have none: an update. */
+  type?: "update" | "upgrade";
   by: string;
   scope: "pool" | "host";
   createdAt: string;
@@ -108,8 +113,15 @@ interface Job {
   steps: JobStep[];
   error?: string;
   notes: string[];
-  /** Waiting for an administrator to have the coordinator's toolstack restarted. */
-  attention?: { reason: string; hostNames: string[]; coordinatorName: string; since: string; confirmedBy?: string };
+  /** Waiting for an administrator: the coordinator's toolstack, or (rolling upgrade) a host to restart or skip. */
+  attention?: {
+    kind?: "coordinator-toolstack" | "install" | "same-version" | "certificate";
+    reason: string;
+    hostNames: string[];
+    coordinatorName: string;
+    since: string;
+    confirmedBy?: string;
+  };
 }
 
 /** A finished job is shown this long, then the tab is quiet again. */
@@ -173,6 +185,7 @@ export function XenUpdatesTab({ hostId, hostRef, isAdmin }: { hostId: string; ho
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [job, setJob] = useState<Job | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [jobSeenAt, setJobSeenAt] = useState(0);
 
@@ -287,6 +300,15 @@ export function XenUpdatesTab({ hostId, hostRef, isAdmin }: { hostId: string; ho
                   <Button size="sm" variant="outline" onClick={() => setConfigOpen(true)} disabled={running || jobRunning}>
                     <Settings2 className="mr-2 h-4 w-4" />
                     Configure Updates
+                  </Button>
+                )}
+                {data && !hostRef && (
+                  <Button size="sm" variant="outline" onClick={() => setUpgradeOpen(true)} disabled={running || jobRunning}>
+                    <ArrowUpCircle className="mr-2 h-4 w-4" />
+                    Rolling Pool Upgrade
+                    <Badge variant="outline" className="ml-2 px-1.5 py-0 text-[10px] font-normal">
+                      Experimental
+                    </Badge>
                   </Button>
                 )}
                 {data && due && (
@@ -513,6 +535,18 @@ export function XenUpdatesTab({ hostId, hostRef, isAdmin }: { hostId: string; ho
           }}
         />
       )}
+      {isAdmin && data && !hostRef && (
+        <RollingUpgradeDialog
+          open={upgradeOpen}
+          onOpenChange={setUpgradeOpen}
+          hostId={hostId}
+          poolName={data.pool.name}
+          onStarted={() => {
+            loadJob();
+            refreshUpdateBadges();
+          }}
+        />
+      )}
       {isAdmin && data?.pool.config && (
         <XenUpdatesConfigDialog
           open={configOpen}
@@ -537,11 +571,27 @@ function JobProgress({ job, isAdmin, onChanged }: { job: Job; isAdmin: boolean; 
   const [stopError, setStopError] = useState<string | null>(null);
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [restartError, setRestartError] = useState<string | null>(null);
+  const [answering, setAnswering] = useState(false);
+  const upgrade = job.type === "upgrade";
+  const Noun = upgrade ? "Upgrade" : "Update";
   const stopping = job.state === "running" && Boolean(job.stopRequested);
   // Waiting for an administrator, and nobody has answered yet.
   const waiting = job.state === "running" && !stopping && job.attention && !job.attention.confirmedBy ? job.attention : null;
-  const title =
-    job.state === "running"
+  const title = upgrade
+    ? job.state === "running"
+      ? stopping
+        ? "Stopping rolling pool upgrade"
+        : waiting
+          ? "Rolling pool upgrade paused: action required"
+          : "Rolling pool upgrade is in progress. The upgrade might take some time."
+      : job.state === "done"
+        ? "The rolling pool upgrade process was completed successfully."
+        : job.state === "failed"
+          ? "The rolling pool upgrade process was not completed successfully."
+          : job.state === "stopped"
+            ? "The rolling pool upgrade process was canceled."
+            : "Rolling pool upgrade interrupted"
+    : job.state === "running"
       ? stopping
         ? "Stopping update"
         : waiting
@@ -563,10 +613,28 @@ function JobProgress({ job, isAdmin, onChanged }: { job: Job; isAdmin: boolean; 
       body: JSON.stringify({ action: "stop", id: job.id }),
     }).catch(() => null);
     const json = await res?.json().catch(() => ({}));
-    if (!res?.ok) setStopError(json?.error ?? "The update could not be stopped.");
+    if (!res?.ok) setStopError(json?.error ?? `The ${Noun.toLowerCase()} could not be stopped.`);
     else if (json.job) {
       onChanged(json.job);
       refreshUpdateBadges();
+    }
+  }
+
+  /** A rolling upgrade waiting for an answer: restart (or continue), or skip the host. */
+  async function answer(choice: "restart" | "skip") {
+    setRestartError(null);
+    setAnswering(true);
+    try {
+      const res = await fetch("/api/xen-updates/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "answer", id: job.id, choice }),
+      }).catch(() => null);
+      const json = await res?.json().catch(() => ({}));
+      if (!res?.ok) setRestartError(json?.error ?? "The upgrade could not be resumed.");
+      else if (json.job) onChanged(json.job);
+    } finally {
+      setAnswering(false);
     }
   }
 
@@ -628,15 +696,30 @@ function JobProgress({ job, isAdmin, onChanged }: { job: Job; isAdmin: boolean; 
           <div className="space-y-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
             <p className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span className="min-w-0 break-words">{waiting.reason}</span>
+              <span className="min-w-0 whitespace-pre-line break-words">{waiting.reason}</span>
             </p>
-            {isAdmin ? (
+            {!isAdmin ? (
+              <p className="text-xs">An administrator must resume or stop the {Noun.toLowerCase()}.</p>
+            ) : waiting.kind === "install" || waiting.kind === "same-version" ? (
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => answer("restart")} disabled={answering}>
+                  <RotateCcw className="mr-2 h-4 w-4" />
+                  {waiting.kind === "install" ? "Restart Host" : "Restart Again"}
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => answer("skip")} disabled={answering}>
+                  <SkipForward className="mr-2 h-4 w-4" />
+                  Skip Host
+                </Button>
+              </div>
+            ) : waiting.kind === "certificate" ? (
+              <Button size="sm" onClick={() => answer("restart")} disabled={answering}>
+                Continue
+              </Button>
+            ) : (
               <Button size="sm" onClick={() => setConfirmRestart(true)}>
                 <RotateCcw className="mr-2 h-4 w-4" />
                 Restart Toolstack and Continue
               </Button>
-            ) : (
-              <p className="text-xs">An administrator must resume or stop the update.</p>
             )}
             {restartError && <Notice tone="error" text={restartError} />}
           </div>
@@ -669,7 +752,7 @@ function JobProgress({ job, isAdmin, onChanged }: { job: Job; isAdmin: boolean; 
         ))}
         {stopping && (
           <p className="flex items-center gap-2 text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" /> The update stops after the current step.
+            <Loader2 className="h-4 w-4 animate-spin" /> The {Noun.toLowerCase()} stops after the current step.
           </p>
         )}
         {stopError && <Notice tone="error" text={stopError} />}
@@ -681,15 +764,16 @@ function JobProgress({ job, isAdmin, onChanged }: { job: Job; isAdmin: boolean; 
       <AlertDialog open={confirmStop} onOpenChange={setConfirmStop}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Stop Update?</AlertDialogTitle>
+            <AlertDialogTitle>Stop {Noun}?</AlertDialogTitle>
             <AlertDialogDescription>
-              The update stops after the current step. Installations, host restarts and vGPU migrations in progress are
-              completed; other VM migrations are cancelled. Hosts not yet updated remain unchanged.
+              {upgrade
+                ? "The upgrade stops after the current step. A host that is installing is not waited for any longer. Hosts not yet upgraded remain unchanged."
+                : "The update stops after the current step. Installations, host restarts and vGPU migrations in progress are completed; other VM migrations are cancelled. Hosts not yet updated remain unchanged."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Continue</AlertDialogCancel>
-            <AlertDialogAction onClick={stop}>Stop Update</AlertDialogAction>
+            <AlertDialogAction onClick={stop}>Stop {Noun}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

@@ -14,7 +14,7 @@ export function requireRole(
 ):
   | { payload: TokenPayload; error?: undefined }
   | { error: NextResponse; payload?: undefined } {
-  // proxy.ts refuses these too; repeated for the routes it leaves out (/api/update, /api/xen/import).
+  // proxy.ts refuses these too; repeated for the routes it leaves out (/api/update, /api/xen/import, /api/xen-updates/supp-pack).
   if (crossSiteRequest(request)) {
     return { error: NextResponse.json({ error: CROSS_SITE_ERROR }, { status: 403 }) };
   }

@@ -4,6 +4,12 @@ All notable changes to XenMan. Each release on GitHub takes its notes from the
 section of its version here; a release candidate (`v1.2.3-rc.1`) from the
 section of the version it leads to.
 
+## [1.0.9] - Unreleased
+
+### New
+- **Rolling Pool Upgrade (experimental)** – upgrades a pool to a new XenServer version one host at a time, as in XenCenter, in automatic or manual mode.
+- **Supplemental packs** – a driver or supplemental pack ISO can be installed on each host during the rolling pool upgrade.
+
 ## [1.0.8] - 2026-12-15
 
 ### Security

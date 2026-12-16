@@ -1304,6 +1304,265 @@ let inSrModel = false;
 // wlb-recs-offline: the recommended host is not up; wlb-recs-nomem: WLB has no
 // host for one VM. With evac-no-plan, the
 // evacuation fails as seen in the field; vm1-too-big: no host takes web-01.
+// rpu-model: a rolling pool upgrade. Each host runs XenServer 8.4.0 until it
+// restarts prepared by prepare_host_upgrade.py main (or, rpu-manual, booted
+// into the installer by hand); it comes back with 9.0.0 and a new boot time,
+// which the coordinator reports only once the host is up again. Flags:
+//   rpu-bad-url        testUrl fails with the key NOT_FOUND
+//   rpu-no-key         testUrl fails without a key
+//   rpu-unsafe         xs-02's partition layout: not_enough_space
+//   rpu-eua-fails      getEUA fails
+//   rpu-dom0-more      the control domain gets more memory after the upgrade
+//   rpu-main-fails     main answers with an error text
+//   rpu-same-version   a host restarts unchanged (rpu-same-version-h2: only xs-02)
+//   rpu-same-once      manual mode: the first restart is unchanged
+//   rpu-manual         restarts install the new version (an administrator's work)
+//   rpu-slow           installing takes longer (FAKE_INSTALL_MS)
+let inRpuModel = false;
+function rpuBase(method, p) {
+  inRpuModel = true;
+  try { return rpc(method, p); } finally { inRpuModel = false; }
+}
+const INSTALL_MS = Number(process.env.FAKE_INSTALL_MS || 4000);
+function rpuModel(method, p) {
+  const h = p[1];
+  const x = st.hosts[h];
+  const rpu = (st.rpu ??= {});
+  // No update guidance pending: a host taken out of maintenance mode is enabled again.
+  if (!st.rpuInit) { for (const y of Object.values(st.hosts)) y.pending = []; st.rpuInit = true; }
+  for (const r of Object.keys(st.hosts)) {
+    rpu[r] ??= flag("rpu-half") && r === H1
+      ? { product: "9.0.0", platform: "3.5.0", boot: 1764000000 + Object.keys(rpu).length, agent: 1764100000, prepared: false }
+      : { product: "8.4.0", platform: "3.4.0", boot: 1764000000 + Object.keys(rpu).length, agent: 1764100000, prepared: false };
+  }
+  if (flag("rpu-supp")) {
+    const r = rpuSupp(method, p, rpu);
+    if (r !== undefined) return r;
+  }
+  const ver = (r) => {
+    const v = rpu[r];
+    // A restarted host's new boot time and version show once it is up again.
+    if (v.pending && live(r)) { Object.assign(v, v.pending); v.pending = null; }
+    return v;
+  };
+  switch (method) {
+    case "host.get_all_records": {
+      const out = rpuBase(method, p);
+      for (const [r, rec] of Object.entries(out)) {
+        const v = ver(r);
+        rec.software_version = { ...rec.software_version, product_version: v.product, platform_version: v.platform };
+        rec.other_config = { ...(rec.other_config || {}), boot_time: String(v.boot), agent_start_time: String(v.agent) };
+        if (st.supp) rec.updates = [...(st.supp.applied[r] ?? [])];
+      }
+      return out;
+    }
+    // The toolstack restarted: a new agent start time, which shows once the host is up again.
+    case "Async.host.restart_agent": {
+      log(`restart_agent ${x.name}`);
+      rpc("host.restart_agent", p);
+      const v = rpu[h];
+      v.agentRestarts = (v.agentRestarts || 0) + 1;
+      v.pending = { ...(v.pending || {}), agent: v.agent + 500 * v.agentRestarts };
+      return task(1, () => "");
+    }
+    case "host.get_software_version": {
+      const v = ver(h);
+      return { product_brand: "XenServer", product_version: v.product, platform_version: v.platform };
+    }
+    case "host.get_other_config": { const v = ver(h); return { boot_time: String(v.boot), agent_start_time: String(v.agent) }; }
+    // stuck-vm as XenServer says it: [VM_REQUIRES_SR, vm, sr], the SR only on xs-01.
+    case "host.get_vms_which_prevent_evacuation":
+      if (flag("stuck-vm") && st.vms["OpaqueRef:vm-1"].resident === h) return { "OpaqueRef:vm-1": ["VM_REQUIRES_SR", "OpaqueRef:vm-1", "OpaqueRef:sr-local"] };
+      return undefined;
+    case "SR.get_all_records":
+      return { ...rpuBase(method, p), "OpaqueRef:sr-local": { name_label: "Local storage", type: "lvm", shared: false, content_type: "user", PBDs: [] } };
+    case "VM_metrics.get_memory_actual": return String(4 * GiB_);
+    case "host.call_plugin": {
+      if (p[2] !== "prepare_host_upgrade.py") return undefined;
+      const fn = p[3];
+      const url = String((p[4] || {}).url || "");
+      log(`plugin ${fn} ${x.name} ${url.replace(/\/\/[^:@/]*:[^@/]*@/, "//***@")}`);
+      switch (fn) {
+        case "testUrl":
+          if (flag("rpu-bad-url")) fail("XENAPI_PLUGIN_FAILURE", "testUrl", "", "NOT_FOUND");
+          if (flag("rpu-no-key")) fail("XENAPI_PLUGIN_FAILURE", "testUrl", "Traceback");
+          return "true";
+        case "testSafe2Upgrade": return flag("rpu-unsafe") && h === H2 ? "not_enough_space" : "true";
+        case "getVersion": return JSON.stringify({ "product-version": "9.0.0", "platform-version": "3.5.0" });
+        case "getEUA":
+          if (flag("rpu-eua-fails")) fail("XENAPI_PLUGIN_FAILURE", "getEUA", "", "NOT_FOUND");
+          return JSON.stringify({ eua: "XENSERVER 9 END USER AGREEMENT (test)" });
+        case "getDom0DefaultMemory": return String((flag("rpu-dom0-more") ? 8 : 4) * GiB_);
+        case "main":
+          if (flag("rpu-main-fails")) return "Failed to set up the installer";
+          rpu[h].prepared = true;
+          return "true";
+        default: fail("UNKNOWN_XENAPI_PLUGIN_FUNCTION", fn);
+      }
+      return undefined;
+    }
+    // XenServer runs the task whether or not anyone follows it.
+    case "Async.host.reboot": {
+      log(`reboot ${x.name}`);
+      let err = null;
+      try { rpc("host.reboot", p); } catch (e) { err = e; }
+      return task(1, () => { if (err) throw err; return ""; });
+    }
+    case "host.reboot": {
+      const out = rpuBase(method, p);
+      const v = rpu[h];
+      v.reboots = (v.reboots || 0) + 1;
+      const same = flag("rpu-same-version") || (flag("rpu-same-version-h2") && h === H2) || (flag("rpu-same-once") && v.reboots === 1);
+      const installs = (v.prepared || flag("rpu-manual")) && !same;
+      v.prepared = false;
+      // Installing takes a while; the host is down meanwhile.
+      if (installs) {
+        x.downUntil = Date.now() + (flag("rpu-slow") ? INSTALL_MS * 3 : INSTALL_MS);
+        if (h === H1) st.apiDownUntil = x.downUntil;
+      }
+      v.pending = { boot: v.boot + 1000 * v.reboots, ...(installs ? { product: "9.0.0", platform: "3.5.0" } : {}) };
+      log(`${installs ? "installed 9.0.0 on" : "restarted unchanged"} ${x.name}`);
+      return out;
+    }
+  }
+  return undefined;
+}
+// rpu-supp (with rpu-model): a supplemental pack installed during the upgrade,
+// as XenServer takes one -- a shared SR both hosts see, a temporary disk
+// filled by PUT /import_raw_vdi, then introduced and applied as a pool update.
+// Its after_apply_guidance is restartHost unless:
+//   rpu-supp-xapi      restartXAPI
+//   rpu-supp-vms       restartHVM (web-01 is HVM, db-01 PV)
+//   rpu-supp-livepatch the pre-check answers ok_livepatch_complete
+//   rpu-supp-conflict  the pre-check fails: UPDATE_PRECHECK_FAILED_CONFLICT_PRESENT
+//   rpu-supp-space     the pre-check fails: UPDATE_PRECHECK_FAILED_OUT_OF_SPACE
+//   rpu-supp-full      no SR has room for the file
+//   rpu-supp-exists    the update is on the pool already (UPDATE_ALREADY_EXISTS)
+// rpu-half: the pool half upgraded -- the coordinator runs 9.0.0 already.
+const SUPP_SR = "OpaqueRef:sr-shared";
+function rpuSupp(method, p, rpu) {
+  const s = (st.supp ??= { vdis: {}, updates: {}, applied: {}, uploads: {} });
+  const ref = p[1];
+  const guidance = flag("rpu-supp-xapi") ? ["restartXAPI"] : flag("rpu-supp-vms") ? ["restartHVM"] : ["restartHost"];
+  const hname = (r) => st.hosts[r]?.name ?? r;
+  switch (method) {
+    case "SR.get_all_records":
+      return {
+        ...rpuBase(method, p),
+        "OpaqueRef:sr-local": { name_label: "Local storage", type: "lvm", shared: false, content_type: "user", PBDs: [], physical_size: String(500 * GiB_), physical_utilisation: "0" },
+        "OpaqueRef:sr-iso": { name_label: "ISO library", type: "iso", shared: true, content_type: "iso", PBDs: ["OpaqueRef:pbd-iso-1"], physical_size: String(500 * GiB_), physical_utilisation: "0" },
+        [SUPP_SR]: { name_label: "Shared storage", type: "nfs", shared: true, content_type: "user", PBDs: ["OpaqueRef:pbd-s1", "OpaqueRef:pbd-s2"],
+          physical_size: String(100 * GiB_), physical_utilisation: String(flag("rpu-supp-full") ? 100 * GiB_ - 1000 : 10 * GiB_) },
+      };
+    case "PBD.get_all_records":
+      return {
+        "OpaqueRef:pbd-s1": { SR: SUPP_SR, host: H1, currently_attached: true },
+        "OpaqueRef:pbd-s2": { SR: SUPP_SR, host: H2, currently_attached: true },
+        "OpaqueRef:pbd-iso-1": { SR: "OpaqueRef:sr-iso", host: H1, currently_attached: true },
+      };
+    case "PBD.get_currently_attached": return true;
+    case "SM.get_all_records":
+      return {
+        "OpaqueRef:sm-nfs": { type: "nfs", capabilities: ["SR_PROBE", "VDI_CREATE", "VDI_DELETE"] },
+        "OpaqueRef:sm-lvm": { type: "lvm", capabilities: ["VDI_CREATE", "VDI_DELETE"] },
+        "OpaqueRef:sm-iso": { type: "iso", capabilities: ["VDI_INTRODUCE"] },
+      };
+    case "VBD.get_all_records":
+      return { "OpaqueRef:vbd-1": { VM: "OpaqueRef:vm-1", VDI: "OpaqueRef:vdi-1", type: "Disk" }, "OpaqueRef:vbd-2": { VM: "OpaqueRef:vm-2", VDI: "OpaqueRef:vdi-2", type: "Disk" } };
+    case "VDI.get_all_records":
+      return { "OpaqueRef:vdi-1": { name_label: "web-01 disk", SR: SUPP_SR }, "OpaqueRef:vdi-2": { name_label: "db-01 disk", SR: SUPP_SR }, ...s.vdis };
+    case "VM.get_record": {
+      const base = rpuBase(method, p);
+      return { ...base, is_a_template: false, is_a_snapshot: false, HVM_boot_policy: ref === "OpaqueRef:vm-1" ? "BIOS order" : "" };
+    }
+    case "VDI.create": {
+      const r = p[1];
+      if (!st.supp || r.SR !== SUPP_SR) fail("SR_OPERATION_NOT_SUPPORTED", r.SR);
+      const vdi = `OpaqueRef:vdi-supp-${++st.n}`;
+      s.vdis[vdi] = { name_label: r.name_label, name_description: r.name_description, SR: r.SR, virtual_size: r.virtual_size, other_config: r.other_config, sm_config: r.sm_config, bytes: 0 };
+      log(`VDI.create ${r.name_label} on ${r.SR === SUPP_SR ? "Shared storage" : r.SR} size=${r.virtual_size} supp_pack_iso=${r.other_config?.supp_pack_iso}`);
+      return vdi;
+    }
+    case "VDI.destroy": {
+      if (!s.vdis[ref]) return undefined;
+      log(`VDI.destroy ${s.vdis[ref].name_label}`);
+      delete s.vdis[ref];
+      return "";
+    }
+    case "task.create": {
+      if (p[1] !== "put_import_raw_vdi_task") return undefined;
+      const id = "OpaqueRef:task-" + (++st.n);
+      s.uploads[id] = { host: p[2] };
+      // Pending until the PUT is done (see suppPut).
+      st.tasks[id] = { polls: 1e9, done: () => fail("INTERNAL_ERROR", "no upload"), name_label: "put_import_raw_vdi_task", created: xapiNow(), resident_on: H1, other_config: {} };
+      log(`task.create put_import_raw_vdi_task ${p[2]}`);
+      return id;
+    }
+    case "pool_update.introduce": {
+      const v = s.vdis[ref];
+      if (!v || !v.bytes) fail("INVALID_UPDATE", "The uploaded file is not a valid update");
+      if (flag("rpu-supp-exists")) fail("UPDATE_ALREADY_EXISTS", "upd-uuid-1");
+      const upd = "OpaqueRef:upd-1";
+      s.updates[upd] = { uuid: "upd-uuid-1", name_label: "nvidia-driver", name_description: "NVIDIA vGPU driver", version: "1.0", after_apply_guidance: guidance, vdi: ref };
+      log(`pool_update.introduce ${v.name_label} bytes=${v.bytes}`);
+      return upd;
+    }
+    case "pool_update.get_by_uuid": {
+      if (p[1] !== "upd-uuid-1") fail("UUID_INVALID", "pool_update", p[1]);
+      s.updates["OpaqueRef:upd-1"] ??= { uuid: "upd-uuid-1", name_label: "nvidia-driver", name_description: "NVIDIA vGPU driver", version: "1.0", after_apply_guidance: guidance, vdi: "OpaqueRef:NULL" };
+      log("pool_update.get_by_uuid upd-uuid-1");
+      return "OpaqueRef:upd-1";
+    }
+    case "pool_update.get_record": {
+      const u = s.updates[ref];
+      if (!u) fail("HANDLE_INVALID", "pool_update", ref);
+      return { ...u, hosts: Object.entries(s.applied).filter(([, l]) => l.includes(ref)).map(([r]) => r) };
+    }
+    case "host.get_updates": return [...(s.applied[ref] ?? [])];
+    case "pool_update.precheck": {
+      const host = p[2];
+      log(`pool_update.precheck ${hname(host)} on ${rpu[host].product}`);
+      if (flag("rpu-supp-conflict")) fail("UPDATE_PRECHECK_FAILED_CONFLICT_PRESENT", ref, "nvidia-driver-old");
+      if (flag("rpu-supp-space")) fail("UPDATE_PRECHECK_FAILED_OUT_OF_SPACE", ref, "1048576", "10485760");
+      return flag("rpu-supp-livepatch") ? "ok_livepatch_complete" : "ok";
+    }
+    case "Async.pool_update.apply": {
+      const host = p[2];
+      return task(1, () => {
+        if ((s.applied[host] ?? []).includes(ref)) fail("UPDATE_ALREADY_APPLIED", ref);
+        (s.applied[host] ??= []).push(ref);
+        log(`pool_update.apply ${hname(host)} on ${rpu[host].product} enabled=${st.hosts[host].enabled} vms=${residentRunning(host).length}`);
+        return "";
+      });
+    }
+    case "pool_update.pool_clean": log("pool_update.pool_clean"); if (s.updates[ref]) s.updates[ref].cleaned = true; return "";
+    case "pool_update.destroy": log("pool_update.destroy"); delete s.updates[ref]; return "";
+    case "Async.VM.clean_reboot": {
+      const v = st.vms[ref];
+      log(`VM.clean_reboot ${v.name} on ${hname(v.resident)}`);
+      return task(1, () => "");
+    }
+  }
+  return undefined;
+}
+/** PUT /import_raw_vdi: the bytes counted into the disk, then the task finishes. */
+function suppPut(req, res) {
+  const q = new URL(req.url, "http://x").searchParams;
+  const s = st.supp ?? { vdis: {}, uploads: {} };
+  const task = q.get("task_id"), vdi = q.get("vdi");
+  let bytes = 0;
+  req.on("data", (d) => (bytes += d.length));
+  req.on("end", () => {
+    log(`PUT /import_raw_vdi task=${s.uploads[task] ? "known" : "unknown"} vdi=${s.vdis[vdi]?.name_label ?? vdi} bytes=${bytes} length=${req.headers["content-length"]}`);
+    if (!String(q.get("session_id") || "").startsWith("OpaqueRef:session-") || !s.uploads[task] || !s.vdis[vdi]) { res.writeHead(401); return res.end(); }
+    s.vdis[vdi].bytes = bytes;
+    st.tasks[task] = { ...st.tasks[task], polls: 1, done: () => "" };
+    dump();
+    res.writeHead(200);
+    res.end();
+  });
+}
+
 let inMaintModel = false;
 function maintBase(method, p) {
   inMaintModel = true;
@@ -1466,6 +1725,10 @@ function rpc(method, p) {
   const h = p[1];
   if (flag("perfmon-model")) {
     const r = perfmonModel(method, p);
+    if (r !== undefined) return r;
+  }
+  if (flag("rpu-model") && !inRpuModel) {
+    const r = rpuModel(method, p);
     if (r !== undefined) return r;
   }
   if (flag("coord-model") && !inCoordModel) {
@@ -2219,6 +2482,10 @@ function dump() {
     hosts: Object.fromEntries(Object.values(st.hosts).map((x) => [x.name, { enabled: x.enabled, pending: x.pending, pendingRecommended: x.pendingRecommended ?? [], pendingFull: x.pendingFull ?? [], updates: x.updates, reboots: x.reboots }])),
     vms: Object.fromEntries(Object.values(st.vms).filter((v) => !v.dom0).map((v) => [v.name, st.hosts[v.resident]?.name ?? null])),
     wlb: st.wlb,
+    // rpu-model: each host's XenServer version as the pool reports it.
+    versions: Object.fromEntries(Object.entries(st.rpu ?? {}).map(([r, v]) => [st.hosts[r]?.name, v.pending && live(r) ? v.pending.product ?? v.product : v.product])),
+    // rpu-supp: which host has the supplemental pack, the pool's updates and the temporary disks left.
+    supp: st.supp ? { applied: Object.fromEntries(Object.entries(st.supp.applied).map(([r, l]) => [st.hosts[r]?.name, l.length])), updates: Object.values(st.supp.updates).map((u) => u.name_label + (u.cleaned ? " (cleaned)" : "")), vdis: Object.values(st.supp.vdis).map((v) => v.name_label) } : null,
   }, null, 2));
 }
 dump();
@@ -2245,6 +2512,7 @@ const server = (TLS ? https.createServer.bind(null, TLS) : http.createServer)((r
     if (q.get("vm_uuid")) return res.end(rrdXml(hostRef, "none", 5).replace(/<entry>[^<]*<\/entry>/g, ""));
     return res.end(rrdXml(hostRef, null, Number(q.get("interval")) || 5, flag("rrd-json")));
   }
+  if (req.method === "PUT" && req.url.startsWith("/import_raw_vdi?") && flag("rpu-supp")) return suppPut(req, res);
   if (req.method === "PUT" && req.url.startsWith("/import") && flag("import-model")) return importPut(req, res);
   if (req.method === "GET" && req.url.startsWith("/updates")) {
     const sid = new URL(req.url, "http://x").searchParams.get("session_id") || "";

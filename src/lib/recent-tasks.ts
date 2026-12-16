@@ -280,7 +280,7 @@ function updateEntries(poolId: string): RecentTask[] {
       finishedAt: j.finishedAt,
       object: j.scope === "pool" || !first ? { class: "pool", name: j.poolName } : { class: "host", ref: first.host!, name: first.hostName ?? undefined },
       hostRefs: [...new Set(hostSteps.map((s) => s.host!))],
-      operation: "Install updates",
+      operation: j.type === "upgrade" ? "Rolling pool upgrade" : "Install updates",
       state: j.state === "running" ? "running" : j.state === "done" ? "done" : j.state === "stopped" ? "cancelled" : "failed",
       progress: j.state === "running" ? Math.round((done / total) * 100) : undefined,
       lines,
