@@ -1,6 +1,6 @@
 {
   "name": "xenman",
-  "version": "1.0.8",
+  "version": "1.0.9-rc.1",
   "private": true,
   "scripts": {
     "dev": "next dev",
