@@ -207,7 +207,7 @@ export function RollingUpgradeDialog({
 
   return (
     <Dialog open={open} onOpenChange={reset}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             Rolling Pool Upgrade
@@ -225,207 +225,210 @@ export function RollingUpgradeDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {page === 0 && (
-          <div className="space-y-4 text-sm">
-            <p>
-              A rolling upgrade upgrades all servers in pool {poolName}, one server at a time, in such a way that services and
-              resources offered by the pool remain available throughout the upgrade process.
-            </p>
-            <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-              <div className="space-y-1">
-                <p className="font-medium">Before you start</p>
-                <p>
-                  Before you begin a rolling pool upgrade, it is strongly recommended that you take a backup of the state of your
-                  existing pool using the pool-dump-database CLI command (see the XenServer Administrator&apos;s Guide). This ensures
-                  that you can revert a partially complete rolling upgrade back to its original state without losing any VM data.
-                </p>
-              </div>
-            </div>
-            <p className="text-muted-foreground">
-              Rolling Pool Upgrade is experimental in this version of XenMan. Try it on a test pool before you upgrade a production pool.
-            </p>
-          </div>
-        )}
-
-        {page === 1 && (
-          <div className="space-y-4 text-sm">
-            <p className="text-muted-foreground">
-              Choose how the servers in the pool are upgraded. In both modes, a range of checks is performed before the upgrade begins,
-              to ensure that the upgrade can be applied to all servers in the pool.
-            </p>
-            <label className="flex items-start gap-2">
-              <input type="radio" name="rpu-mode" className="mt-1 accent-primary" checked={mode === "automatic"} onChange={() => setMode("automatic")} />
-              <span>
-                <span className="font-medium">Automatic Mode: automated upgrade from network install files</span>
-                <span className="block text-muted-foreground">
-                  The upgrade is applied automatically to all servers in the pool from install files stored on an HTTP, NFS or FTP server.
-                </span>
-              </span>
-            </label>
-            {mode === "automatic" && (
-              <div className="ml-6 space-y-3 rounded-md border p-3">
-                <p className="text-xs font-medium text-muted-foreground">Location of network install files</p>
-                <div className="flex gap-2">
-                  <Select value={method} onValueChange={(v) => setMethod(v as Method)}>
-                    <SelectTrigger className="w-24 shrink-0">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent position="popper">
-                      <SelectItem value="http">HTTP</SelectItem>
-                      <SelectItem value="nfs">NFS</SelectItem>
-                      <SelectItem value="ftp">FTP</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Input value={location} onChange={(e) => typeLocation(e.target.value)} placeholder={EXAMPLE[method]} aria-label="Location" />
-                </div>
-                {method !== "nfs" && (
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <Label htmlFor="rpu-user">Username</Label>
-                      <Input id="rpu-user" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" />
-                    </div>
-                    <div className="space-y-1">
-                      <Label htmlFor="rpu-pass">Password</Label>
-                      <Input id="rpu-pass" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-            <label className="flex items-start gap-2">
-              <input type="radio" name="rpu-mode" className="mt-1 accent-primary" checked={mode === "manual"} onChange={() => setMode("manual")} />
-              <span>
-                <span className="font-medium">Manual Mode: manual upgrade from installation media or PXE</span>
-                <span className="block text-muted-foreground">
-                  You apply the upgrade to each server in turn by running the XenServer installer from installation media or PXE network
-                  boot and following the installer&apos;s instructions on the server console.
-                </span>
-              </span>
-            </label>
-            <div className="flex items-start gap-2">
-              <Switch id="rpu-mail" checked={mail} onCheckedChange={setMail} />
-              <Label htmlFor="rpu-mail" className="block leading-snug">
-                Email administrators when the upgrade completes or needs attention
-              </Label>
-            </div>
-          </div>
-        )}
-
-        {page === 2 && (
-          <div className="space-y-4 text-sm">
-            <p className="text-muted-foreground">
-              Choose whether you want XenMan to install a supplemental pack from disk after the pool is upgraded. Please note that
-              installation will fail if a file incompatible with the XenServer version you have upgraded to is selected.
-            </p>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" className="accent-primary" checked={suppOn} onChange={(e) => setSuppOn(e.target.checked)} />
-              Install a supplemental pack from disk
-            </label>
-            {suppOn && (
-              <div className="ml-6 space-y-2">
-                <label className="flex cursor-pointer items-center gap-3 rounded-md border border-dashed px-4 py-4 hover:bg-muted/40">
-                  <Upload className="h-5 w-5 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 break-all">
-                    {sent !== null ? `Uploading to XenMan (${sizeText(sent)} of ${sizeText(total)})` : pack ? `${pack.name} (${sizeText(pack.size)})` : "Choose an ISO file"}
-                  </span>
-                  <input
-                    type="file"
-                    accept=".iso"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = "";
-                      if (f) uploadPack(f);
-                    }}
-                  />
-                </label>
-                {packError && <p className="text-destructive">{packError}</p>}
-              </div>
-            )}
-            <p className="text-muted-foreground">Click Run Pre-checks to begin running the upgrade pre-checks.</p>
-          </div>
-        )}
-
-        {page === PRECHECKS && (
-          <div className="space-y-4 text-sm">
-            {checking && (
-              <p className="flex items-center gap-2 text-muted-foreground">
-                <RefreshCw className="h-4 w-4 animate-spin" /> Running pre-checks
+        {/* Only the page scrolls: the buttons stay in view, however many hosts. */}
+        <div className="-mx-6 min-h-0 flex-1 overflow-y-auto px-6">
+          {page === 0 && (
+            <div className="space-y-4 text-sm">
+              <p>
+                A rolling upgrade upgrades all servers in pool {poolName}, one server at a time, in such a way that services and
+                resources offered by the pool remain available throughout the upgrade process.
               </p>
-            )}
-            {plan && !checking && (
-              <>
-                {plan.hosts.map((h, i) => (
-                  <div key={h.ref} className="space-y-1">
-                    <p className="flex items-center gap-2 font-medium">
-                      <span className="text-muted-foreground">{i + 1}.</span>
-                      {h.isCoordinator && <Crown className="h-3.5 w-3.5 text-amber-500" />}
-                      {h.name}
-                      <span className="font-normal text-muted-foreground">
-                        {h.from}
-                        {!h.steps.some((s) => s.kind === "upgrade") ? " (already upgraded)" : plan.target ? ` → XenServer ${plan.target}` : ""}
-                      </span>
-                    </p>
-                    <ol className="ml-6 list-decimal space-y-0.5 text-muted-foreground">
-                      {h.steps.map((s, j) => (
-                        <li key={j}>{s.label}</li>
-                      ))}
-                    </ol>
-                  </div>
-                ))}
-                {plan.blockers.map((b) => (
-                  <div key={b} className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3">
-                    <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-                    <p className="min-w-0 break-words">{b}</p>
-                  </div>
-                ))}
-                {plan.warnings.map((w) => (
-                  <div key={w} className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                    <p className="min-w-0 break-words">{w}</p>
-                  </div>
-                ))}
-                {plan.blockers.length === 0 && plan.warnings.length === 0 && (
-                  <p className="flex items-center gap-2 text-green-700 dark:text-green-500">
-                    <CheckCircle2 className="h-4 w-4" /> All pre-checks passed.
+              <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div className="space-y-1">
+                  <p className="font-medium">Before you start</p>
+                  <p>
+                    Before you begin a rolling pool upgrade, it is strongly recommended that you take a backup of the state of your
+                    existing pool using the pool-dump-database CLI command (see the XenServer Administrator&apos;s Guide). This ensures
+                    that you can revert a partially complete rolling upgrade back to its original state without losing any VM data.
                   </p>
-                )}
-                {plan.eua.length > 0 && (
-                  <div className="space-y-2 rounded-md border p-3">
-                    <p className="font-medium">End User Agreement</p>
-                    {plan.eua.length > 1 && (
-                      <p className="text-xs text-muted-foreground">More than one EUA was fetched. Read all of them before accepting.</p>
-                    )}
-                    {plan.eua.map((t, i) => (
-                      <pre key={i} className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">
-                        {t}
-                      </pre>
-                    ))}
-                    <label className="flex items-center gap-2">
-                      <input type="checkbox" className="accent-primary" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
-                      I accept the End User Agreement
-                    </label>
-                  </div>
-                )}
-                {mail && plan.mail && !plan.mail.smtpConfigured && (
-                  <p className="text-xs text-amber-600">No mail server is configured (Settings → Mail &amp; Logging → Mail Server).</p>
-                )}
-                {plan.blockers.length === 0 && (
-                  <p className="text-xs text-muted-foreground">
-                    The upgrade runs in XenMan and continues if this page is closed. Its progress shows on the pool&apos;s Updates tab.
-                  </p>
-                )}
-              </>
-            )}
-            {error && (
-              <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3">
-                <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-                <p className="min-w-0 break-words">{error}</p>
+                </div>
               </div>
-            )}
-          </div>
-        )}
+              <p className="text-muted-foreground">
+                Rolling Pool Upgrade is experimental in this version of XenMan. Try it on a test pool before you upgrade a production pool.
+              </p>
+            </div>
+          )}
+
+          {page === 1 && (
+            <div className="space-y-4 text-sm">
+              <p className="text-muted-foreground">
+                Choose how the servers in the pool are upgraded. In both modes, a range of checks is performed before the upgrade begins,
+                to ensure that the upgrade can be applied to all servers in the pool.
+              </p>
+              <label className="flex items-start gap-2">
+                <input type="radio" name="rpu-mode" className="mt-1 accent-primary" checked={mode === "automatic"} onChange={() => setMode("automatic")} />
+                <span>
+                  <span className="font-medium">Automatic Mode: automated upgrade from network install files</span>
+                  <span className="block text-muted-foreground">
+                    The upgrade is applied automatically to all servers in the pool from install files stored on an HTTP, NFS or FTP server.
+                  </span>
+                </span>
+              </label>
+              {mode === "automatic" && (
+                <div className="ml-6 space-y-3 rounded-md border p-3">
+                  <p className="text-xs font-medium text-muted-foreground">Location of network install files</p>
+                  <div className="flex gap-2">
+                    <Select value={method} onValueChange={(v) => setMethod(v as Method)}>
+                      <SelectTrigger className="w-24 shrink-0">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent position="popper">
+                        <SelectItem value="http">HTTP</SelectItem>
+                        <SelectItem value="nfs">NFS</SelectItem>
+                        <SelectItem value="ftp">FTP</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Input value={location} onChange={(e) => typeLocation(e.target.value)} placeholder={EXAMPLE[method]} aria-label="Location" />
+                  </div>
+                  {method !== "nfs" && (
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="rpu-user">Username</Label>
+                        <Input id="rpu-user" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="rpu-pass">Password</Label>
+                        <Input id="rpu-pass" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              <label className="flex items-start gap-2">
+                <input type="radio" name="rpu-mode" className="mt-1 accent-primary" checked={mode === "manual"} onChange={() => setMode("manual")} />
+                <span>
+                  <span className="font-medium">Manual Mode: manual upgrade from installation media or PXE</span>
+                  <span className="block text-muted-foreground">
+                    You apply the upgrade to each server in turn by running the XenServer installer from installation media or PXE network
+                    boot and following the installer&apos;s instructions on the server console.
+                  </span>
+                </span>
+              </label>
+              <div className="flex items-start gap-2">
+                <Switch id="rpu-mail" checked={mail} onCheckedChange={setMail} />
+                <Label htmlFor="rpu-mail" className="block leading-snug">
+                  Email administrators when the upgrade completes or needs attention
+                </Label>
+              </div>
+            </div>
+          )}
+
+          {page === 2 && (
+            <div className="space-y-4 text-sm">
+              <p className="text-muted-foreground">
+                Choose whether you want XenMan to install a supplemental pack from disk after the pool is upgraded. Please note that
+                installation will fail if a file incompatible with the XenServer version you have upgraded to is selected.
+              </p>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" className="accent-primary" checked={suppOn} onChange={(e) => setSuppOn(e.target.checked)} />
+                Install a supplemental pack from disk
+              </label>
+              {suppOn && (
+                <div className="ml-6 space-y-2">
+                  <label className="flex cursor-pointer items-center gap-3 rounded-md border border-dashed px-4 py-4 hover:bg-muted/40">
+                    <Upload className="h-5 w-5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 break-all">
+                      {sent !== null ? `Uploading to XenMan (${sizeText(sent)} of ${sizeText(total)})` : pack ? `${pack.name} (${sizeText(pack.size)})` : "Choose an ISO file"}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".iso"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = "";
+                        if (f) uploadPack(f);
+                      }}
+                    />
+                  </label>
+                  {packError && <p className="text-destructive">{packError}</p>}
+                </div>
+              )}
+              <p className="text-muted-foreground">Click Run Pre-checks to begin running the upgrade pre-checks.</p>
+            </div>
+          )}
+
+          {page === PRECHECKS && (
+            <div className="space-y-4 text-sm">
+              {checking && (
+                <p className="flex items-center gap-2 text-muted-foreground">
+                  <RefreshCw className="h-4 w-4 animate-spin" /> Running pre-checks
+                </p>
+              )}
+              {plan && !checking && (
+                <>
+                  {plan.blockers.map((b) => (
+                    <div key={b} className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3">
+                      <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+                      <p className="min-w-0 break-words">{b}</p>
+                    </div>
+                  ))}
+                  {plan.warnings.map((w) => (
+                    <div key={w} className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                      <p className="min-w-0 break-words">{w}</p>
+                    </div>
+                  ))}
+                  {plan.blockers.length === 0 && plan.warnings.length === 0 && (
+                    <p className="flex items-center gap-2 text-green-700 dark:text-green-500">
+                      <CheckCircle2 className="h-4 w-4" /> All pre-checks passed.
+                    </p>
+                  )}
+                  {plan.eua.length > 0 && (
+                    <div className="space-y-2 rounded-md border p-3">
+                      <p className="font-medium">End User Agreement</p>
+                      {plan.eua.length > 1 && (
+                        <p className="text-xs text-muted-foreground">More than one EUA was fetched. Read all of them before accepting.</p>
+                      )}
+                      {plan.eua.map((t, i) => (
+                        <pre key={i} className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">
+                          {t}
+                        </pre>
+                      ))}
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" className="accent-primary" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
+                        I accept the End User Agreement
+                      </label>
+                    </div>
+                  )}
+                  {plan.hosts.map((h, i) => (
+                    <div key={h.ref} className="space-y-1">
+                      <p className="flex items-center gap-2 font-medium">
+                        <span className="text-muted-foreground">{i + 1}.</span>
+                        {h.isCoordinator && <Crown className="h-3.5 w-3.5 text-amber-500" />}
+                        {h.name}
+                        <span className="font-normal text-muted-foreground">
+                          {h.from}
+                          {!h.steps.some((s) => s.kind === "upgrade") ? " (already upgraded)" : plan.target ? ` → XenServer ${plan.target}` : ""}
+                        </span>
+                      </p>
+                      <ol className="ml-6 list-decimal space-y-0.5 text-muted-foreground">
+                        {h.steps.map((s, j) => (
+                          <li key={j}>{s.label}</li>
+                        ))}
+                      </ol>
+                    </div>
+                  ))}
+                  {mail && plan.mail && !plan.mail.smtpConfigured && (
+                    <p className="text-xs text-amber-600">No mail server is configured (Settings → Mail &amp; Logging → Mail Server).</p>
+                  )}
+                  {plan.blockers.length === 0 && (
+                    <p className="text-xs text-muted-foreground">
+                      The upgrade runs in XenMan and continues if this page is closed. Its progress shows on the pool&apos;s Updates tab.
+                    </p>
+                  )}
+                </>
+              )}
+              {error && (
+                <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3">
+                  <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+                  <p className="min-w-0 break-words">{error}</p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={() => reset(false)}>

@@ -150,7 +150,7 @@ export function XenUpdateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+      <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{target === "pool" ? "Install Updates" : "Install Updates on This Host"}</DialogTitle>
           <DialogDescription>
@@ -160,7 +160,8 @@ export function XenUpdateDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 text-sm">
+        {/* Only the options and the plan scroll: the buttons stay in view, however many hosts. */}
+        <div className="-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6 text-sm">
           <div className="space-y-3 rounded-md border p-3">
             <div className="flex items-center gap-2">
               <Switch id="xu-auto" checked={automatic} onCheckedChange={setAutomatic} />
@@ -268,6 +269,18 @@ export function XenUpdateDialog({
 
           {plan && !checking && (
             <>
+              {plan.blockers.map((b) => (
+                <div key={b} className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3">
+                  <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+                  <p>{b}</p>
+                </div>
+              ))}
+              {plan.warnings.map((w) => (
+                <div key={w} className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <p>{w}</p>
+                </div>
+              ))}
               {plan.hosts.map((h, i) => (
                 <div key={h.ref} className="space-y-1">
                   <p className="flex items-center gap-2 font-medium">
@@ -299,18 +312,6 @@ export function XenUpdateDialog({
                   </ol>
                 </div>
               )}
-              {plan.blockers.map((b) => (
-                <div key={b} className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3">
-                  <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-                  <p>{b}</p>
-                </div>
-              ))}
-              {plan.warnings.map((w) => (
-                <div key={w} className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  <p>{w}</p>
-                </div>
-              ))}
               {restarts && plan.blockers.length === 0 && (
                 <p className="text-xs text-muted-foreground">
                   Host restarts can take several minutes. The update continues if this page is closed.

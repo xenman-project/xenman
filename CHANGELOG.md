@@ -10,6 +10,9 @@ section of the version it leads to.
 - **Rolling Pool Upgrade (experimental)** – upgrades a pool to a new XenServer version one host at a time, as in XenCenter, in automatic or manual mode.
 - **Supplemental packs** – a driver or supplemental pack ISO can be installed on each host during the rolling pool upgrade.
 
+### Fixed
+- **Install Updates dialog** – the buttons stay in view in pools with many hosts, and pre-check problems are shown first.
+
 ## [1.0.8] - 2026-12-15
 
 ### Security
