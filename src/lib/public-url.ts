@@ -2,6 +2,7 @@ import os from "os";
 import type { NextRequest } from "next/server";
 import { loadSmtpConfig } from "./smtp-storage";
 import { viaHttps } from "./auth-cookie";
+import { trimTrailingSlashes } from "./trim-slashes";
 
 // Where links in mails point. Set in the mail settings, that address is used
 // for every link. Otherwise a mail an administrator causes while signed in
@@ -13,7 +14,7 @@ import { viaHttps } from "./auth-cookie";
 /** The address set in the mail settings, without a trailing slash, or null. */
 export function configuredUrl(): string | null {
   const url = loadSmtpConfig()?.publicUrl?.trim();
-  return url ? url.replace(/\/+$/, "") : null;
+  return url ? trimTrailingSlashes(url) : null;
 }
 
 /** Checks and tidies an address typed into the settings; "" clears it. */
@@ -22,7 +23,7 @@ export function parsePublicUrl(input: unknown): { url: string } | { error: strin
   try {
     const u = new URL(String(input).trim());
     if ((u.protocol !== "https:" && u.protocol !== "http:") || u.search || u.hash || u.username) throw new Error();
-    return { url: `${u.origin}${u.pathname}`.replace(/\/+$/, "") };
+    return { url: trimTrailingSlashes(`${u.origin}${u.pathname}`) };
   } catch {
     return { error: "The XenMan address must look like https://xenman.example.org" };
   }

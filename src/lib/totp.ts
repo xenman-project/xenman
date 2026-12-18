@@ -103,8 +103,8 @@ const RECOVERY_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"; // no 0/o, 1/l/i
 /** Ten one-time codes, "xxxx-xxxx". */
 export function newRecoveryCodes(): string[] {
   return Array.from({ length: RECOVERY_CODE_COUNT }, () => {
-    const bytes = crypto.randomBytes(8);
-    const chars = [...bytes].map((b) => RECOVERY_ALPHABET[b % RECOVERY_ALPHABET.length]).join("");
+    // randomInt draws each character evenly; a byte modulo 31 would favour some.
+    const chars = Array.from({ length: 8 }, () => RECOVERY_ALPHABET[crypto.randomInt(RECOVERY_ALPHABET.length)]).join("");
     return `${chars.slice(0, 4)}-${chars.slice(4)}`;
   });
 }

@@ -7,13 +7,14 @@ import fs from "fs";
 import path from "path";
 import { writeFileAtomic } from "./atomic-write";
 import { seal, unseal } from "./secret-box";
+import { trimTrailingSlashes } from "./trim-slashes";
 
 const DATA_DIR = process.env.DATA_DIR || "/app/data";
 export const SSO_CONFIG_FILE = path.join(DATA_DIR, "sso.json");
 
 /** Microsoft's sign-in service; another one only for the tests (tests/fake-entra.js). */
 export function entraAuthority(): string {
-  return (process.env.XENMAN_ENTRA_AUTHORITY || "https://login.microsoftonline.com").replace(/\/+$/, "");
+  return trimTrailingSlashes(process.env.XENMAN_ENTRA_AUTHORITY || "https://login.microsoftonline.com");
 }
 
 export interface SsoConfig {
@@ -74,7 +75,7 @@ export function localSignInClosedFor(role: string, config = readSsoConfig()): bo
 }
 
 export function ssoRedirectUri(address: string): string {
-  return address ? `${address.replace(/\/+$/, "")}/api/auth/sso/callback` : "";
+  return address ? `${trimTrailingSlashes(address)}/api/auth/sso/callback` : "";
 }
 
 export function ssoConfigView(config = readSsoConfig()): SsoConfigView {
@@ -99,14 +100,14 @@ export function parseSsoConfig(body: unknown, current = readSsoConfig()): { conf
   const clientId = String(r.clientId ?? "").trim().toLowerCase();
   if (tenantId && !GUID.test(tenantId)) return { error: "The tenant ID is a GUID, as Entra shows it under Overview (Directory (tenant) ID)" };
   if (clientId && !GUID.test(clientId)) return { error: "The client ID is a GUID, as Entra shows it under Overview (Application (client) ID)" };
-  let address = String(r.address ?? "").trim().replace(/\/+$/, "");
+  let address = trimTrailingSlashes(String(r.address ?? "").trim());
   if (address) {
     try {
       const u = new URL(address);
       // Entra takes http redirect URIs only for localhost; the tests run there.
       const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
       if (!(u.protocol === "https:" || (u.protocol === "http:" && local)) || u.search || u.hash || u.username) throw new Error();
-      address = `${u.origin}${u.pathname}`.replace(/\/+$/, "");
+      address = trimTrailingSlashes(`${u.origin}${u.pathname}`);
     } catch {
       return { error: "The XenMan address must look like https://xenman.example.org" };
     }

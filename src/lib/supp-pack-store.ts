@@ -32,8 +32,18 @@ export interface SuppPack {
   createdAt: string;
 }
 
-const isoFile = (id: string) => path.join(DIR, `${id}.iso`);
-const metaFile = (id: string) => path.join(DIR, `${id}.json`);
+/**
+ * A pack's file in DIR. The id is checked against ID before it gets here;
+ * resolved and checked again so that no path can lead out of DIR.
+ */
+function packPath(id: string, ext: ".iso" | ".json"): string {
+  const root = path.resolve(DIR);
+  const file = path.resolve(root, `${id}${ext}`);
+  if (!ID.test(id) || !file.startsWith(root + path.sep)) throw new Error("Invalid supplemental pack id");
+  return file;
+}
+const isoFile = (id: string) => packPath(id, ".iso");
+const metaFile = (id: string) => packPath(id, ".json");
 
 /** The stored file of a pack, or null if there is none. */
 export function suppPackFile(id: string): string | null {

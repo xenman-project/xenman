@@ -27,7 +27,7 @@ export function learnPool(poolId: string, address: string, port: number, useSsl:
   const busy = running.get(poolId);
   if (busy) return busy;
   const p = withPool(poolId, () => learn(poolId, address, port, useSsl, session))
-    .catch((err) => console.warn(`[host-trust] could not read the certificates of pool ${poolId}:`, err instanceof Error ? err.message : err))
+    .catch((err) => console.warn("[host-trust] could not read the certificates of pool %s:", poolId, err instanceof Error ? err.message : err))
     .finally(() => running.delete(poolId));
   running.set(poolId, p);
   return p;
@@ -72,5 +72,5 @@ async function learn(poolId: string, address: string, port: number, useSsl: bool
   }
   // Only a complete answer replaces the set: a host left out would otherwise be refused.
   if (hosts.length === Object.keys(records).length) learnPoolCertificates(poolId, hosts, address);
-  else console.warn(`[host-trust] pool ${poolId}: certificates of ${Object.keys(records).length - hosts.length} host(s) unknown, set kept`);
+  else console.warn("[host-trust] pool %s: certificates of %d host(s) unknown, set kept", poolId, Object.keys(records).length - hosts.length);
 }
