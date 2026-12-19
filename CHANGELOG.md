@@ -9,6 +9,7 @@ section of the version it leads to.
 ### New
 - **Rolling Pool Upgrade (experimental)** – upgrades a pool to a new XenServer version one host at a time, as in XenCenter, in automatic or manual mode.
 - **Supplemental packs** – a driver or supplemental pack ISO can be installed on each host during the rolling pool upgrade.
+- **IP addresses in the VM Network tab** – each network interface shows the addresses the guest reports, as in XenCenter.
 
 ### Security
 - **Code scanning findings** – 2FA recovery codes drawn evenly, and address checks in the settings that no longer slow down on crafted input.

@@ -3533,7 +3533,7 @@ async function dispatch(request: NextRequest) {
         const vmRec = await vmGetRecord(host, port, useSsl, sessionRef, vmRef);
         const gmRef = vmRec.guest_metrics as string;
         if (!gmRef || gmRef === "OpaqueRef:NULL") {
-          return NextResponse.json({ osVersion: null, ipAddresses: [], rdpEnabled: null });
+          return NextResponse.json({ osVersion: null, ipAddresses: [], networks: {}, rdpEnabled: null });
         }
         const gm = await vmGetGuestMetricsRecord(host, port, useSsl, sessionRef, gmRef);
         const osVersion = ((gm.os_version as Record<string, string>)?.name || null)
@@ -3561,7 +3561,9 @@ async function dispatch(request: NextRequest) {
           vdaVersion: services["citrix_vda/version"] || null,
           pvsTargetVersion: services["pvs_target/target_software_version"] || null,
         };
-        return NextResponse.json({ osVersion, ipAddresses, rdpEnabled, tools });
+        // networks as the guest reports it: the Network tab reads each VIF's
+        // addresses from it by device, as XenCenter does.
+        return NextResponse.json({ osVersion, ipAddresses, networks, rdpEnabled, tools });
       }
 
       case "event_register": {

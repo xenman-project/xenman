@@ -97,6 +97,19 @@ touch $FX/rdp-off; gm OpaqueRef:vm-1; rm -f $FX/rdp-off
 check "  switched off in the VM: said" false "$(field 'd.rdpEnabled' < $BODY)"
 gm OpaqueRef:vm-3
 check "a VM that is off: nothing to connect to" "0 null" "$(field 'd.ipAddresses.length+" "+d.rdpEnabled' < $BODY)"
+check "  and no addresses for the Network tab" "0" "$(field 'Object.keys(d.networks).length' < $BODY)"
+
+echo "=== Network tab: IP Address per VIF (XenCenter's FindIpAddresses) ==="
+gm OpaqueRef:vm-1
+VIFIP() { $NODE --experimental-strip-types --no-warnings -e "import('$REPO/src/lib/vif-ip.ts').then(m=>console.log(JSON.stringify(eval(process.argv[1]))))" "$1" 2>/dev/null; }
+check "the guest's networks as reported" '{"0/ip":"10.0.0.101","0/ipv6/0":"fe80::1"}' "$(field 'JSON.stringify(d.networks)' < $BODY)"
+NETS=$(field 'JSON.stringify(d.networks)' < $BODY)
+check "eth0: its IPv4 and IPv6 address" '["10.0.0.101","fe80::1"]' "$(VIFIP "m.vifIpAddresses($NETS, '0')")"
+check "eth1: none" '[]' "$(VIFIP "m.vifIpAddresses($NETS, '1')")"
+check "device 1 does not take device 10's" '["10.1.0.1"]' "$(VIFIP "m.vifIpAddresses({'10/ip':'10.10.0.1','1/ip':'10.1.0.1'}, '1')")"
+check "in key order, duplicates once" '["10.0.0.5","10.0.0.6","fe80::5"]' "$(VIFIP "m.vifIpAddresses({'0/ipv6/0':'fe80::5','0/ipv4/1':'10.0.0.6','0/ip':'10.0.0.5','0/ipv4/0':'10.0.0.5'}, '0')")"
+check "a value with several, split on newline and %n" '["10.0.0.7","10.0.0.8","10.0.0.9"]' "$(VIFIP "m.vifIpAddresses({'0/ip':'10.0.0.7\n10.0.0.8%n%n10.0.0.9'}, '0')")"
+check "no guest metrics or no device: none" '[[],[]]' "$(VIFIP "[m.vifIpAddresses(null, '0'), m.vifIpAddresses({'0/ip':'10.0.0.5'}, ' ')]")"
 RDP() { $NODE --experimental-strip-types --no-warnings -e "import('$REPO/src/lib/rdp-file.ts').then(m=>console.log(eval(process.argv[1])))" "$1" 2>/dev/null; }
 check "IPv4 before IPv6" 10.0.0.5 "$(RDP 'm.rdpAddress(["fe80::1","10.0.0.5"])')"
 check "the file: the address, credentials asked by the client" "full address:s:10.0.0.5|prompt for credentials:i:1" "$(RDP 'm.rdpFileText("10.0.0.5")' | tr -d '\r' | head -2 | tr '\n' '|' | sed 's/|$//')"

@@ -75,6 +75,7 @@ import { Switch } from "@/components/ui/switch";
 import { VmPowerState } from "@/lib/types";
 import { CheckCircle, XCircle, Settings, MonitorUp } from "lucide-react";
 import { downloadRdpFile, rdpAddress } from "@/lib/rdp-file";
+import { vifIpAddresses } from "@/lib/vif-ip";
 import { VmSettingsDialog } from "@/components/vm-settings-dialog";
 import { MemoryTab } from "@/components/memory/memory-tab";
 import { ConvertToTemplateDialog, CopyVmDialog, SnapshotTemplateDialog } from "@/components/vm/copy-vm-dialog";
@@ -252,6 +253,8 @@ function VmDetailView({ hostId, vmRef }: { hostId: string; vmRef: string }) {
     pvsTargetVersion: string | null;
   } | null>(null);
   const [guestIpAddresses, setGuestIpAddresses] = React.useState<string[]>([]);
+  // VM_guest_metrics.networks: the Network tab's IP Address column, per VIF device.
+  const [guestNetworks, setGuestNetworks] = React.useState<Record<string, string>>({});
   const [guestRdpEnabled, setGuestRdpEnabled] = React.useState<boolean | null>(null);
   const [guestMetricsLoaded, setGuestMetricsLoaded] = React.useState<string | null>(null);
 
@@ -356,6 +359,7 @@ function VmDetailView({ hostId, vmRef }: { hostId: string; vmRef: string }) {
       .then((data) => {
         setGuestOsVersion(data.osVersion || null);
         setGuestIpAddresses(data.ipAddresses || []);
+        setGuestNetworks(data.networks || {});
         setGuestRdpEnabled(data.rdpEnabled ?? null);
         setGuestTools(data.tools ?? null);
         setGuestMetricsLoaded(vmRef);
@@ -1306,6 +1310,7 @@ function VmDetailView({ hostId, vmRef }: { hostId: string; vmRef: string }) {
                         <TableHead>Device</TableHead>
                         <TableHead>Network</TableHead>
                         <TableHead>MAC Address</TableHead>
+                        <TableHead>IP Address</TableHead>
                         <TableHead>Attached</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -1329,6 +1334,13 @@ function VmDetailView({ hostId, vmRef }: { hostId: string; vmRef: string }) {
                           </TableCell>
                           <TableCell className="font-mono text-xs text-zinc-500">
                             {nic.vif.mac}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">
+                            {(() => {
+                              // As XenCenter: none for a template, "Unknown" without an address.
+                              const ips = vm.isATemplate ? [] : vifIpAddresses(guestNetworks, nic.vif.device);
+                              return ips.length > 0 ? ips.join(", ") : <span className="font-sans text-zinc-400">Unknown</span>;
+                            })()}
                           </TableCell>
                           <TableCell>
                             {nic.vif.currentlyAttached ? (
