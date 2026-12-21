@@ -21,7 +21,7 @@ type Channel = "stable" | "beta" | "development";
 
 const CHANNELS: { id: Channel; label: string; text: string }[] = [
   { id: "stable", label: "Stable", text: "Releases recommended for production use." },
-  { id: "beta", label: "Beta", text: "Stable releases and beta releases." },
+  { id: "beta", label: "Beta", text: "Beta releases." },
   { id: "development", label: "Development", text: "All of the above and release candidates, for testing new features early." },
 ];
 const LABEL: Record<Channel, string> = { stable: "Stable", beta: "Beta", development: "Development" };
