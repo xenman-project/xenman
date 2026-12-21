@@ -53,7 +53,7 @@ function load(): LoginSession[] {
 function save(list: LoginSession[]) {
   const now = Date.now();
   const kept = list.filter((s) => Date.parse(s.expiresAt) > now);
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs.existsSync(/*turbopackIgnore: true*/ DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
   writeFileAtomic(SESSIONS_FILE, JSON.stringify(kept, null, 2), 0o600);
   cache = null;
 }

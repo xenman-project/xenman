@@ -8,7 +8,7 @@ const DATA_DIR = process.env.DATA_DIR || "/app/data";
 const SMTP_FILE = path.join(DATA_DIR, "smtp.json");
 
 function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
+  if (!fs.existsSync(/*turbopackIgnore: true*/ DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
 }

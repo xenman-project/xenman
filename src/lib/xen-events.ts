@@ -169,7 +169,7 @@ function markSeen(state: HostState, id: string) {
 }
 
 function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
+  if (!fs.existsSync(/*turbopackIgnore: true*/ DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
 }
@@ -331,7 +331,7 @@ function logFiles(since?: string): string[] {
     files.push(file);
   }
 
-  return files.filter((f) => fs.existsSync(f));
+  return files.filter((f) => fs.existsSync(/*turbopackIgnore: true*/ f));
 }
 
 /**

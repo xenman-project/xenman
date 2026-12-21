@@ -35,7 +35,7 @@ export async function register() {
     const dataDir = process.env.DATA_DIR || "/app/data";
     for (const f of ["hosts.json", "smtp.json", "users.json", ".jwt-secret", ".secret-key"]) {
       try {
-        fs.chmodSync(path.join(dataDir, f), 0o600);
+        fs.chmodSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dataDir, f), 0o600);
       } catch {
         // not there (yet), or not on a file system with modes
       }

@@ -14,6 +14,9 @@ section of the version it leads to.
 ### Security
 - **Code scanning findings** – 2FA recovery codes drawn evenly, and address checks in the settings that no longer slow down on crafted input.
 
+### Changed
+- **Update packages** – no longer carry the project's source files, tests and docs.
+
 ### Fixed
 - **Install Updates dialog** – the buttons stay in view in pools with many hosts, and pre-check problems are shown first.
 - **VM console after a restart** – the console window connects to the VM's new console instead of waiting to reconnect, as in XenCenter.

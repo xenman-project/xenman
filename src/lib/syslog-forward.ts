@@ -402,7 +402,7 @@ function journalLines(args: string[], max: number): Promise<{ lines: string[]; c
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(JOURNALCTL, ["-o", "json", "--no-pager", ...args], { stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(/*turbopackIgnore: true*/ JOURNALCTL, ["-o", "json", "--no-pager", ...args], { stdio: ["ignore", "pipe", "pipe"] });
     } catch (err) {
       resolve({ lines: [], code: -1, stderr: String(err) });
       return;

@@ -102,7 +102,7 @@ export function mustChangePassword(user: StoredUser, password: string): boolean 
 }
 
 function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
+  if (!fs.existsSync(/*turbopackIgnore: true*/ DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
 }

@@ -63,7 +63,7 @@ function capField(text: string, max: number): string {
 }
 
 function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
+  if (!fs.existsSync(/*turbopackIgnore: true*/ DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
 }
@@ -199,7 +199,7 @@ function matches(entry: AuditEntry, query: AuditQuery): boolean {
 function logFiles(): string[] {
   const files = [AUDIT_FILE];
   for (let n = 1; n <= KEEP_ARCHIVES; n++) files.push(archivePath(n));
-  return files.filter((f) => fs.existsSync(f));
+  return files.filter((f) => fs.existsSync(/*turbopackIgnore: true*/ f));
 }
 
 /**
