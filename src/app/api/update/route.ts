@@ -29,11 +29,14 @@ export async function GET(request: NextRequest) {
 
   const staged = await stagedManifest();
   const installed = installedRelease();
+  const status = readStatus();
   return NextResponse.json({
     appliance: true,
     enabled: updatesEnabled(),
     installing: isInstalling(),
-    status: readStatus(),
+    status,
+    // A success is news for a day; a failure stays until an update succeeds.
+    statusRecent: status?.state !== "success" || Date.now() - Date.parse(status.updatedAt) < 24 * 60 * 60 * 1000,
     staged,
     installed,
     stagedIsDowngrade: staged ? isDowngrade(staged, installed) : false,

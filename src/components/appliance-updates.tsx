@@ -78,6 +78,8 @@ interface UpdateState {
   staged?: Manifest | null;
   installed?: { version: string; builtAt: string } | null;
   stagedIsDowngrade?: boolean;
+  /** false once a successful update is more than a day old: its notice is no longer shown. */
+  statusRecent?: boolean;
   system?: SystemInfo;
 }
 
@@ -368,7 +370,7 @@ export function ApplianceUpdates({ part = "both" }: { part?: "status" | "updates
             </div>
           )}
 
-          {!installing && status?.state === "success" && (
+          {!installing && status?.state === "success" && (data.statusRecent !== false || reloading) && (
             <div className="flex items-start gap-2 rounded-md border border-green-600/40 bg-green-600/10 p-3 text-sm">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-green-600" />
               <div>
