@@ -19,6 +19,8 @@ const RESULT_FILE = path.join(UPDATE_DIR, "os-request-result.json");
 const POLICY_FILE = "/etc/xenman/os-update-policy.json";
 // What the proxy is, without its password -- that stays in a root-only file.
 const PROXY_FILE = "/etc/xenman/proxy.json";
+// The certificate authorities added in the web interface, as root lists them.
+const TRUSTED_CA_FILE = "/etc/xenman/trusted-ca.json";
 // Written by xenman-os-update while it installs, and kept until the next run.
 const INSTALL_LOG = "/var/log/xenman/os-install.log";
 const LOG_CHUNK = 64 * 1024;
@@ -55,7 +57,18 @@ export interface PendingPackage {
   to: string;
 }
 
-export type OsAction = "set-policy" | "set-proxy" | "set-time" | "set-network" | "set-firewall" | "check" | "install-now" | "reboot";
+export type OsAction =
+  | "set-policy"
+  | "set-proxy"
+  | "set-time"
+  | "set-network"
+  | "set-firewall"
+  | "check"
+  | "install-now"
+  | "reboot"
+  | "release-check"
+  | "release-fetch"
+  | "set-ca";
 
 export interface ProxyInfo {
   host: string;
@@ -161,6 +174,21 @@ export function readInstallLog(from: number | null, run: string | null): Install
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/** A certificate authority added in the web interface (written by root). */
+export interface TrustedCa {
+  fingerprint: string;
+  name: string;
+  organization: string | null;
+  issuer: string | null;
+  validFrom: string;
+  validTo: string;
+}
+
+export function readTrustedCas(): TrustedCa[] {
+  const list = readJson<TrustedCa[]>(TRUSTED_CA_FILE);
+  return Array.isArray(list) ? list : [];
 }
 
 export function readProxyInfo(): ProxyInfo | null {
@@ -401,7 +429,9 @@ export function submitRequest(
     | { proxy: ProxyInput | null }
     | { time: TimeInput }
     | { network: NetworkConfig; confirmToken: string }
-    | { firewall: FirewallConfig; confirmToken: string },
+    | { firewall: FirewallConfig; confirmToken: string }
+    | { tag: string }
+    | { ca: { action: "add"; pem: string } | { action: "remove"; fingerprint: string } },
 ): string {
   if (requestPending()) throw new OsRequestError("Another request is still being carried out");
   const id = crypto.randomUUID();

@@ -21,6 +21,10 @@ export async function register() {
     const { startOsAlertChecker } = await import("@/lib/os-alerts");
     startOsAlertChecker();
 
+    // The daily look for a new XenMan release, unless switched off. Appliance only.
+    const { startReleaseChecker } = await import("@/lib/release-channel");
+    startReleaseChecker();
+
     // The pools' trusted certificates: read now, so pools configured before
     // they were checked are taken over on their first connection (and the
     // console proxy in server.js finds the check on globalThis).

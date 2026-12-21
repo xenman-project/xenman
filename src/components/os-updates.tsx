@@ -650,7 +650,7 @@ export function OsUpdates() {
             <DialogTitle className="flex items-center gap-2">
               <Globe className="h-4 w-4" /> Proxy Server
             </DialogTitle>
-            <DialogDescription>Used only to download Debian updates. The connection is tested after saving.</DialogDescription>
+            <DialogDescription>Used to download Debian updates and new XenMan releases. The connection is tested after saving.</DialogDescription>
           </DialogHeader>
           {proxyDraft && (
             <div className="space-y-4 text-sm">

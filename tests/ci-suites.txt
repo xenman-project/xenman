@@ -42,6 +42,7 @@ xu-mail
 os-schedule
 policy
 request
+release-updates
 perfmon
 vm-uptime
 security-units

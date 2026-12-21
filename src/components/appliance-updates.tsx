@@ -34,6 +34,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { ReleaseOffer, ReleaseSettings, useReleaseUpdates } from "@/components/xenman-release-updates";
 
 interface Manifest {
   version: string;
@@ -164,6 +165,9 @@ export function ApplianceUpdates({ part = "both" }: { part?: "status" | "updates
       setUnreachable(true);
     }
   }, []);
+
+  // New releases from GitHub; a finished download shows up here as the staged package.
+  const release = useReleaseUpdates(load);
 
   // Kicked off from a timer rather than the effect body: calling setState
   // synchronously inside an effect cascades renders, and the linter says so.
@@ -328,8 +332,8 @@ export function ApplianceUpdates({ part = "both" }: { part?: "status" | "updates
             XenMan Updates
           </CardTitle>
           <CardDescription>
-            Install a signed update package. Host connections, users and the audit log are
-            kept.
+            Install a new release from the internet or a signed update package. Host
+            connections, users and the audit log are kept.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -400,6 +404,8 @@ export function ApplianceUpdates({ part = "both" }: { part?: "status" | "updates
               <p>{error}</p>
             </div>
           )}
+
+          {!installing && data.enabled && <ReleaseOffer release={release} stagedVersion={data.staged?.version ?? null} />}
 
           {!installing && data.staged && (
             <div className="rounded-md border p-3 space-y-3">
@@ -475,6 +481,8 @@ export function ApplianceUpdates({ part = "both" }: { part?: "status" | "updates
               </Button>
             </div>
           )}
+
+          {data.enabled && <ReleaseSettings release={release} disabled={installing} />}
         </CardContent>
       </Card>
       )}

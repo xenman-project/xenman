@@ -10,6 +10,7 @@ import { AccessSettings } from "@/components/access-settings";
 import { TimeSettings } from "@/components/time-settings";
 import { DateFormatSettings } from "@/components/date-format-settings";
 import { TlsCertificate } from "@/components/tls-certificate";
+import { TrustedCertificates } from "@/components/trusted-certificates";
 
 export type ApplianceSection = "overview" | "updates" | "network" | "access" | "time" | "certificate";
 
@@ -79,6 +80,15 @@ export function ApplianceSettings({ section, onSection }: { section: ApplianceSe
           items.push({ id: "pending", level: "warn", message: `${n} security update${n === 1 ? "" : "s"} pending`, section: "updates" });
         }
         if (os.reboot?.required) items.push({ id: "reboot", level: "warn", message: "A restart is needed to finish installed updates", section: "updates" });
+      }
+    } catch {
+      // As above.
+    }
+    try {
+      const res = await fetch("/api/update/release", { cache: "no-store" });
+      if (res.ok) {
+        const r = (await res.json()) as { available?: { version: string } | null };
+        if (r.available) items.push({ id: "release", level: "warn", message: `XenMan ${r.available.version} is available`, section: "updates" });
       }
     } catch {
       // As above.
@@ -205,7 +215,12 @@ export function ApplianceSettings({ section, onSection }: { section: ApplianceSe
             <DateFormatSettings />
           </>
         )}
-        {section === "certificate" && <TlsCertificate />}
+        {section === "certificate" && (
+          <div className="space-y-6">
+            <TlsCertificate />
+            <TrustedCertificates />
+          </div>
+        )}
       </div>
     </div>
   );
