@@ -866,7 +866,42 @@ function ConsoleViewer() {
   const port = searchParams.get("port");
   const vmRef = searchParams.get("vmRef");
 
+  /**
+   * The console this window shows. A VM's console is replaced by a new one
+   * when it restarts, and the old location no longer answers: as XenCenter
+   * (XSVNCScreen), every attempt asks for the VM's console as it is now.
+   */
+  const currentUrl = useRef(consoleUrl);
+  const [activeUrl, setActiveUrl] = useState(consoleUrl);
+  /** Attempts since the last connection: XenCenter's 10 quick ones, then one every 5 seconds. */
+  const retries = useRef(0);
+  /** Set while switching to a VM's new console: its "disconnect" is not a lost line. */
+  const switching = useRef(false);
+
+  /** The VM's console now (null: none, the VM is off or starting), undefined when that could not be asked. */
+  const vmConsoleNow = useCallback(async (): Promise<string | null | undefined> => {
+    if (!host || !port || !sessionId || !vmRef) return undefined;
+    try {
+      const res = await fetch("/api/xen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "vm_console", host, port: Number(port), useSsl: useSsl === "true", sessionRef: sessionId, vmRef }),
+      });
+      if (!res.ok) return undefined;
+      const data = await res.json();
+      return data.available && typeof data.url === "string" ? data.url : null;
+    } catch {
+      return undefined;
+    }
+  }, [host, port, useSsl, sessionId, vmRef]);
+
+  const switchConsole = useCallback((url: string) => {
+    currentUrl.current = url;
+    setActiveUrl(url);
+  }, []);
+
   const connect = useCallback(async () => {
+    const consoleUrl = currentUrl.current;
     if (!consoleUrl || !sessionId || !containerRef.current) return;
 
     document.title = label;
@@ -904,6 +939,7 @@ function ConsoleViewer() {
     rfbRef.current = rfb;
 
     rfb.addEventListener("connect", () => {
+      retries.current = 0;
       setConnected(true);
       setReconnecting(false);
     });
@@ -917,6 +953,12 @@ function ConsoleViewer() {
       rfbRef.current = null;
 
       if (intentionalDisconnect.current) return;
+      // Left for the VM's new console: straight on to it.
+      if (switching.current) {
+        switching.current = false;
+        connect();
+        return;
+      }
       // Closed by XenMan on purpose (signed out, no longer allowed, the
       // session gone): trying again cannot help, so it is said instead.
       const closed = lastClose.current;
@@ -925,19 +967,30 @@ function ConsoleViewer() {
         setEnded(consoleEndedText(closed.reason));
         return;
       }
-      // Otherwise the line was lost: again in a moment -- while still signed in.
+      // Otherwise the line was lost, or the VM restarted: again in a moment --
+      // while still signed in, and with the VM's console as it is now.
       setReconnecting(true);
-      reconnectTimer.current = setTimeout(async () => {
-        const me = await fetch("/api/auth/me", { cache: "no-store" }).catch(() => null);
-        if (me && (me.status === 401 || me.status === 403)) {
-          setReconnecting(false);
-          setEnded(consoleEndedText("Signed out"));
-          return;
-        }
-        connect();
-      }, 2000);
+      const retry = () => {
+        retries.current++;
+        reconnectTimer.current = setTimeout(async () => {
+          if (intentionalDisconnect.current) return;
+          const me = await fetch("/api/auth/me", { cache: "no-store" }).catch(() => null);
+          if (me && (me.status === 401 || me.status === 403)) {
+            setReconnecting(false);
+            setEnded(consoleEndedText("Signed out"));
+            return;
+          }
+          const now = await vmConsoleNow();
+          if (intentionalDisconnect.current) return;
+          // No console yet (the VM still starting, or off): ask again.
+          if (now === null) return retry();
+          if (now && now !== currentUrl.current) switchConsole(now);
+          connect();
+        }, retries.current < 10 ? 100 : 5000);
+      };
+      retry();
     });
-  }, [consoleUrl, sessionId, useSsl, label]);
+  }, [sessionId, useSsl, label, vmConsoleNow, switchConsole]);
 
   useEffect(() => {
     connect();
@@ -953,6 +1006,25 @@ function ConsoleViewer() {
       }
     };
   }, [connect]);
+
+  // XAPI keeps a replaced console open, so a restart need not end the
+  // connection: while connected, a VM's console is checked against the one it
+  // has now, and a superseded one left for it (XenCenter's ConnectionSuperseded).
+  useEffect(() => {
+    if (!connected || !vmRef) return;
+    const timer = setInterval(async () => {
+      const now = await vmConsoleNow();
+      if (!now || now === currentUrl.current || !rfbRef.current) return;
+      switchConsole(now);
+      switching.current = true;
+      try {
+        rfbRef.current.disconnect();
+      } catch {
+        switching.current = false;
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [connected, vmRef, vmConsoleNow, switchConsole]);
 
   if (!consoleUrl || !sessionId) {
     return (
@@ -990,7 +1062,7 @@ function ConsoleViewer() {
         useSsl={useSsl}
         sessionRef={sessionId}
         vmRef={vmRef}
-        consoleUrl={consoleUrl}
+        consoleUrl={activeUrl ?? consoleUrl}
         bytes={bytes}
         statsId={statsId}
       />

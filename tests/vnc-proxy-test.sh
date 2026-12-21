@@ -203,5 +203,20 @@ check "  made an operator: the open host console is closed" "close 1008 Not allo
 check "  and the host console cannot be opened again on that session" true \
   "$(r=$($NODE $W/vnc-client.js "$(wsfor $AS2)" $AT2); [[ "$r" == *403* ]] && echo true || echo "$r")"
 
+echo "=== a VM restarted: its new console (the console window asks for it again) ==="
+# XAPI gives a restarted VM a new console; the old location then answers 404.
+wsurl() { echo "ws://127.0.0.1:$PORT/api/vnc-proxy?consoleUrl=$($NODE -pe "encodeURIComponent('$1')")&sessionId=$S&useSsl=false"; }
+OLD="http://$CONSOLE_IP:$XPORT/console?ref=OpaqueRef:c1"; NEW="http://$CONSOLE_IP:$XPORT/console?ref=OpaqueRef:c2"
+check "before: the console as handed out" "$OLD" "$(grant; field d.url < $BODY)"
+$NODE $W/vnc-rfb-client.js "$(wsurl "$OLD")" $TOKEN rate 30 100 > $FX/old-open.log 2>&1 & KPID=$!
+sleep 1
+touch $FX/console-drop; echo 2 > $FX/console-gen
+for _ in $(seq 20); do kill -0 $KPID 2>/dev/null || break; sleep 0.25; done
+check "the restart ends the open console" true "$(kill -0 $KPID 2>/dev/null && { kill $KPID; echo still-open; } || echo true)"
+check "  the old console: refused by the host" "close 1011 XenServer returned 404" "$($NODE $W/vnc-client.js "$(wsurl "$OLD")" $TOKEN)"
+check "  asked again: the new console" "$NEW" "$(grant; field d.url < $BODY)"
+check "  which connects" "data RFB 003.008" "$($NODE $W/vnc-client.js "$(wsurl "$NEW")" $TOKEN)"
+rm -f $FX/console-drop $FX/console-gen
+
 echo; echo "$pass passed, $fail failed"
 exit $fail

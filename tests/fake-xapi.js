@@ -2465,7 +2465,10 @@ function rpc(method, p) {
     }
     // One RFB console per VM, served by this fake (CONNECT /console). Its
     // address: console-host in STATE_DIR (a test may need a non-loopback one).
-    case "VM.get_consoles": return ["OpaqueRef:c1"];
+    // console-gen in STATE_DIR: the console's generation -- XAPI gives a VM a
+    // new console when it restarts (XenCenter's XSVNCScreen), and the old one
+    // is then unknown to CONNECT.
+    case "VM.get_consoles": return [`OpaqueRef:c${consoleGen()}`];
     case "console.get_record": {
       let at = "127.0.0.1";
       try { at = fs.readFileSync(path.join(DIR, "console-host"), "utf8").trim() || at; } catch {}
@@ -2578,8 +2581,26 @@ const server = (TLS ? https.createServer.bind(null, TLS) : http.createServer)((r
 // -- requests in between merely set "wanted", at most one picture per 10 ms.
 // What the client sent goes to $FX/rfb.log; "vnc-big" makes each picture 1 MB.
 const RFB_FIXED = { 0: 20, 3: 10, 4: 8, 5: 6, 150: 10, 250: 4 };
+function consoleGen() {
+  try { return Number(fs.readFileSync(path.join(DIR, "console-gen"), "utf8").trim()) || 1; } catch { return 1; }
+}
+// The consoles open now and their refs: with "console-drop", those of an old
+// generation are closed, as when the VM's old domain goes away.
+const openConsoles = new Map();
+setInterval(() => {
+  if (!flag("console-drop")) return;
+  for (const [sock, ref] of openConsoles) if (ref !== `OpaqueRef:c${consoleGen()}`) sock.destroy();
+}, 200).unref();
 server.on("connect", (req, socket) => {
   log(`CONNECT ${req.url.replace(/session_id=[^&]*/, "session_id=*")}`);
+  const consoleRef = new URL(req.url, "http://x").searchParams.get("ref");
+  if (consoleRef !== `OpaqueRef:c${consoleGen()}`) {
+    log(`console ${consoleRef} unknown`);
+    socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
+    return;
+  }
+  openConsoles.set(socket, consoleRef);
+  socket.on("close", () => openConsoles.delete(socket));
   // log-logins: which session the console was asked for with (session-handle-test.sh).
   if (flag("log-logins")) log(`console session ${new URL(req.url, "http://x").searchParams.get("session_id")}`);
   socket.write("HTTP/1.1 200 OK\r\n\r\nRFB 003.008\n");
