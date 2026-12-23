@@ -6,6 +6,13 @@ section of the version it leads to.
 
 ## [1.0.9] - Unreleased
 
+### Highlights
+
+#### VM list
+CPU and memory load, uptime and VM Tools version of every VM at a glance.
+
+![VM list](https://raw.githubusercontent.com/xenman-project/xenman/main/docs/releases/1.0.9/vm-list.png)
+
 ### New
 - **Rolling Pool Upgrade (experimental)** – upgrades a pool to a new XenServer version one host at a time, as in XenCenter, in automatic or manual mode.
 - **Supplemental packs** – a driver or supplemental pack ISO can be installed on each host during the rolling pool upgrade.
