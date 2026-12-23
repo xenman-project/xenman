@@ -81,7 +81,9 @@ touch "$FX/copy-fails"
 : > "$FX/calls.log"
 check "a copy that fails" 200 "$(x vm_copy "$OLD,\"mode\":\"copy\",\"nameLabel\":\"broken\",\"srRef\":\"OpaqueRef:sr-nfs\"")"
 T2=$(field d.taskRef < $BODY)
-sleep 4
+# Until it has ended: a busy CI runner takes longer than a fixed wait.
+for _ in $(seq 40); do x task_status "\"taskRef\":\"$T2\"" >/dev/null; [ "$(field d.status < $BODY)" = pending ] || break; sleep 0.5; done
+sleep 1
 check "  the task says why, no description is set" "failure SR_FULL 0" \
   "$(x task_status "\"taskRef\":\"$T2\"" >/dev/null; field '[d.status, (d.errorInfo||[])[0]].join(" ")' < $BODY) $(grep -c '^description ' "$FX/calls.log")"
 rm -f "$FX/copy-fails"
