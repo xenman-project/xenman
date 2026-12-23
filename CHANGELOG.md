@@ -30,6 +30,7 @@ CPU and memory load, uptime and VM Tools version of every VM at a glance.
 ### Fixed
 - **Install Updates dialog** – the buttons stay in view in pools with many hosts, and pre-check problems are shown first.
 - **VM console after a restart** – the console window connects to the VM's new console instead of waiting to reconnect, as in XenCenter.
+- **Sidebar width** – the memory figures of the hosts are no longer cut off.
 
 ## [1.0.8] - 2026-12-15
 

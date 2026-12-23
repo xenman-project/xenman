@@ -185,6 +185,8 @@ function ReleaseNotes({ text }: { text: string }) {
     if (item) { list.push(item[1]); continue; }
     flush();
     if (!line.trim() || /^\|?[\s:|-]+\|?$/.test(line)) continue;
+    // Pictures are for the release page.
+    if (/^!\[[^\]]*\]\([^)]*\)$/.test(line)) continue;
     const heading = /^#{1,6}\s+(.*)$/.exec(line);
     const quote = /^>\s?(.*)$/.exec(line);
     const key = `b${blocks.length}`;

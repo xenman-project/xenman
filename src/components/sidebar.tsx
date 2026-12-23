@@ -1473,6 +1473,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
 
   // Auto-fit sidebar width to content
   const contentSignatureRef = useRef("");
+  const draggedRef = useRef(false);
   useLayoutEffect(() => {
     const aside = sidebarRef.current;
     // In the drawer the panel decides the width.
@@ -1485,6 +1486,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
     const sig = Array.from(labels).map((el) => el.textContent).join("\n");
     if (sig === contentSignatureRef.current) return;
     contentSignatureRef.current = sig;
+    draggedRef.current = false;
 
     // Temporarily shrink to MIN_WIDTH so the ScrollArea viewport's scrollWidth
     // reflects max(MIN_WIDTH, natural_content_width). The Radix ScrollArea uses
@@ -1502,6 +1504,26 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
     widthRef.current = needed;
   });
 
+  // The rows also get wider without a new label: the font arrives, the updates
+  // badge appears, a host uses more memory. Grow with them, unless the user
+  // chose the width by dragging.
+  useEffect(() => {
+    const aside = sidebarRef.current;
+    const viewport = aside?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    const content = viewport?.firstElementChild;
+    if (!aside || !viewport || !content || drawer) return;
+    const observer = new ResizeObserver(() => {
+      if (isDragging.current || draggedRef.current) return;
+      const missing = viewport.scrollWidth - viewport.clientWidth;
+      if (missing <= 0) return;
+      const width = Math.min(MAX_WIDTH, aside.offsetWidth + missing);
+      aside.style.width = `${width}px`;
+      widthRef.current = width;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [drawer]);
+
   const onMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     isDragging.current = true;
@@ -1515,6 +1537,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
       const newWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, e.clientX));
       sidebarRef.current.style.width = `${newWidth}px`;
       widthRef.current = newWidth;
+      draggedRef.current = true;
     }
 
     function onMouseUp() {
