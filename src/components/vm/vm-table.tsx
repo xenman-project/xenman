@@ -77,7 +77,7 @@ const HIGH = 90;
 /** A share as a bar with its number, empty where there is none. */
 function UsageBar({ percent, title }: { percent: number | null; title?: string }) {
   return (
-    <div className="flex min-w-32 items-center gap-3 pr-4" title={title}>
+    <div className="flex min-w-28 items-center gap-3 pr-4" title={title}>
       <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
         {percent !== null && (
           <div
@@ -213,8 +213,8 @@ export function VmTable({
     });
   };
 
-  const head = (key: SortKey, label: string) => (
-    <TableHead aria-sort={sort.key === key ? (sort.down ? "descending" : "ascending") : undefined}>
+  const head = (key: SortKey, label: string, width?: string) => (
+    <TableHead className={width} aria-sort={sort.key === key ? (sort.down ? "descending" : "ascending") : undefined}>
       <button
         type="button"
         className="inline-flex items-center gap-1 hover:text-foreground"
@@ -366,11 +366,12 @@ export function VmTable({
         </div>
       )}
 
-      <Table>
+      {/* Fixed shares: one long VM name must not push the other columns away. */}
+      <Table className="min-w-[58rem] table-fixed">
         <TableHeader>
           <TableRow>
             {canAct && (
-              <TableHead className="w-8">
+              <TableHead className="w-10">
                 <input
                   type="checkbox"
                   aria-label="Select all VMs"
@@ -380,14 +381,14 @@ export function VmTable({
                 />
               </TableHead>
             )}
-            {head("name", "Name")}
-            {head("status", "Status")}
+            {head("name", "Name", "w-[14%]")}
+            {head("status", "Status", "w-[13%]")}
             {head("cpu", "CPU")}
             {head("memory", "Memory")}
-            {!xenHostRef && head("host", "Host")}
-            {head("uptime", "Uptime")}
-            {head("tools", "VM Tools")}
-            {canAct && <TableHead className="w-20">Actions</TableHead>}
+            {!xenHostRef && head("host", "Host", "w-[9%]")}
+            {head("uptime", "Uptime", "w-[9%]")}
+            {head("tools", "VM Tools", "w-[11%]")}
+            {canAct && <TableHead className="w-24">Actions</TableHead>}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -422,7 +423,7 @@ export function VmTable({
                     />
                   </TableCell>
                 )}
-                <TableCell className="font-medium">{vm.nameLabel}</TableCell>
+                <TableCell className="font-medium break-words whitespace-normal">{vm.nameLabel}</TableCell>
                 <TableCell>
                   <Badge variant="outline" className={`${powerStateBadge[vm.powerState]} gap-1`}>
                     {powerStateIcon[vm.powerState]}
@@ -445,7 +446,7 @@ export function VmTable({
                   />
                 </TableCell>
                 {!xenHostRef && (
-                  <TableCell className="text-zinc-500" title={r.host && !r.on ? "Home server" : undefined}>
+                  <TableCell className="break-words whitespace-normal text-zinc-500" title={r.host && !r.on ? "Home server" : undefined}>
                     {r.host ?? "–"}
                   </TableCell>
                 )}
