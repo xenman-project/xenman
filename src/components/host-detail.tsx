@@ -1205,23 +1205,8 @@ export function HostDetail() {
 
           {/* ── VMs Tab ── */}
           <TabsContent value="vms">
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-sm font-medium">
-                  <Monitor className="h-4 w-4" />
-                  Virtual Machines
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                {vms.length === 0 ? (
-                  <p className="py-4 text-center text-sm text-zinc-400">
-                    No VMs found
-                  </p>
-                ) : (
-                  <VmTable hostId={hostId} conn={conn} vms={vms} canAct={canAct} showHost />
-                )}
-              </CardContent>
-            </Card>
+            {/* key: another pool starts afresh, without the last one's figures and search. */}
+            <VmTable key={hostId} hostId={hostId} conn={conn} vms={vms} canAct={canAct} title="Virtual Machines" empty="No VMs found" />
           </TabsContent>
 
           {/* One line per host; mounted only while open, as it polls every host. */}

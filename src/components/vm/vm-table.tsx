@@ -1,11 +1,19 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { CircleDot, Loader2, Pause, Play, Power, RotateCcw, Square } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, CircleDot, Loader2, Monitor, Pause, Play, Power, RotateCcw, Search, Square, Terminal } from "lucide-react";
 import type { HostConnection, VmPowerState, XenVM } from "@/lib/types";
 import { useXen } from "@/context/xen-context";
+import { openVmConsole } from "@/lib/open-vm-console";
+import { compareToolsVersions, newestTools } from "@/lib/vm-usage";
+import { formatUptime, parseXenTimestamp } from "@/lib/xen-time";
+import { useVmUsage } from "@/components/vm/use-vm-usage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   AlertDialog,
@@ -40,48 +48,151 @@ function formatBytes(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
 }
 
-type Bulk = "start" | "shutdown" | "reboot";
+type Action = "start" | "shutdown" | "reboot" | "unpause";
 /** How many at once: a pool is not to be flooded. */
 const PARALLEL = 4;
-const BULK: Record<Bulk, { label: string; doing: string; fits: (vm: XenVM) => boolean }> = {
-  start: { label: "Start", doing: "Starting", fits: (vm) => vm.powerState === "Halted" || vm.powerState === "Suspended" },
-  shutdown: { label: "Shut Down", doing: "Shutting down", fits: (vm) => vm.powerState === "Running" },
-  reboot: { label: "Reboot", doing: "Rebooting", fits: (vm) => vm.powerState === "Running" },
+const ACTIONS: Record<Action, { label: string; doing: string; done: string; icon: ReactNode; fits: (vm: XenVM) => boolean }> = {
+  start: {
+    label: "Start",
+    doing: "Starting",
+    done: "started",
+    icon: <Play className="h-3.5 w-3.5" />,
+    fits: (vm) => vm.powerState === "Halted" || vm.powerState === "Suspended",
+  },
+  shutdown: { label: "Shut Down", doing: "Shutting down", done: "shut down", icon: <Square className="h-3.5 w-3.5" />, fits: (vm) => vm.powerState === "Running" },
+  reboot: { label: "Reboot", doing: "Rebooting", done: "rebooted", icon: <RotateCcw className="h-3.5 w-3.5" />, fits: (vm) => vm.powerState === "Running" },
+  unpause: { label: "Unpause", doing: "Unpausing", done: "unpaused", icon: <Play className="h-3.5 w-3.5" />, fits: (vm) => vm.powerState === "Paused" },
 };
+/** What several VMs can be told together. */
+const BULK: Action[] = ["start", "shutdown", "reboot"];
+/** For one VM, a suspended one is resumed. */
+const labelFor = (action: Action, vm: XenVM) => (action === "start" && vm.powerState === "Suspended" ? "Resume" : ACTIONS[action].label);
+
+type SortKey = "name" | "status" | "cpu" | "memory" | "host" | "uptime" | "tools";
+const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+const ALL_HOSTS = "all";
+/** From here on a bar is amber. */
+const HIGH = 90;
+
+/** A share as a bar with its number, empty where there is none. */
+function UsageBar({ percent, title }: { percent: number | null; title?: string }) {
+  return (
+    <div className="flex min-w-32 items-center gap-3 pr-4" title={title}>
+      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
+        {percent !== null && (
+          <div
+            className={`h-full rounded-full transition-all duration-300 ${percent >= HIGH ? "bg-amber-500" : "bg-emerald-500"}`}
+            style={{ width: `${percent}%` }}
+          />
+        )}
+      </div>
+      <span className="w-10 text-right tabular-nums">{percent === null ? "–" : `${percent} %`}</span>
+    </div>
+  );
+}
+
+const share = (v: number) => Math.min(100, Math.max(0, Math.round(v)));
 
 /**
- * A pool's or a host's VMs, with XenCenter's multiple selection: tick VMs (or
- * all) and start, shut down or reboot them together -- each a vm_power of its
- * own, so each is checked, audited and listed in Recent Tasks as one.
+ * A pool's or a host's VMs: searched, sorted, with their current load, and with
+ * XenCenter's multiple selection: tick VMs (or all) and start, shut down or
+ * reboot them together -- each a vm_power of its own, so each is checked,
+ * audited and listed in Recent Tasks as one. A VM's own row has the same, and
+ * its console.
  */
 export function VmTable({
   hostId,
   conn,
   vms,
   canAct,
-  showHost = false,
+  xenHostRef,
+  title,
+  empty,
 }: {
   hostId: string;
   conn: HostConnection;
   vms: XenVM[];
   canAct: boolean;
-  showHost?: boolean;
+  /** The one host whose VMs these are, without it the whole pool. */
+  xenHostRef?: string;
+  title: string;
+  /** Said when there are no VMs. */
+  empty: string;
 }) {
   const { selectVm, refreshHost } = useXen();
+  const { usage, missing, tools } = useVmUsage(conn, xenHostRef);
+  const [search, setSearch] = useState("");
+  const [onHost, setOnHost] = useState(ALL_HOSTS);
+  const [sort, setSort] = useState<{ key: SortKey; down: boolean }>({ key: "name", down: false });
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [confirm, setConfirm] = useState<Bulk | null>(null);
+  const [confirm, setConfirm] = useState<{ action: Action; vms: XenVM[] } | null>(null);
   const [force, setForce] = useState(false);
-  const [progress, setProgress] = useState<{ action: Bulk; done: number; total: number } | null>(null);
+  const [progress, setProgress] = useState<{ action: Action; done: number; total: number } | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
 
-  const sorted = useMemo(
-    () => [...vms].sort((a, b) => ORDER[a.powerState] - ORDER[b.powerState] || a.nameLabel.localeCompare(b.nameLabel)),
-    [vms],
+  const isWindows = (vm: XenVM) => tools?.[vm.guestMetrics]?.windows ?? vm.platform.viridian === "true";
+  // Measured against the pool, also in the list of one host.
+  const newest = newestTools(
+    Object.values(conn.vms)
+      .filter((vm) => tools?.[vm.guestMetrics])
+      .map((vm) => ({ version: tools![vm.guestMetrics].version, windows: isWindows(vm) })),
   );
-  // Only what is still in the list counts as selected.
-  const chosen = sorted.filter((vm) => selected.has(vm.ref));
-  const fitting = (a: Bulk) => chosen.filter(BULK[a].fits);
-  const allSelected = sorted.length > 0 && chosen.length === sorted.length;
+
+  const rows = vms.map((vm) => {
+    const on = vm.powerState === "Running" || vm.powerState === "Paused";
+    const now = on ? usage[vm.uuid] : undefined;
+    const guest = tools?.[vm.guestMetrics];
+    const best = isWindows(vm) ? newest.windows : newest.other;
+    // Where it runs, for one that does not its home server, as XenCenter places it.
+    const hostRef = conn.hostRecords[vm.residentOn] ? vm.residentOn : conn.hostRecords[vm.affinity] ? vm.affinity : null;
+    const started = vm.powerState === "Running" && vm.startTime ? vm.startTime : null;
+    return {
+      vm,
+      on,
+      hostRef,
+      host: hostRef ? conn.hostRecords[hostRef].nameLabel : null,
+      cpu: now && now.cpu !== null ? share(now.cpu) : null,
+      memory: now && now.memoryUsed !== null && now.memoryTotal ? share((now.memoryUsed / now.memoryTotal) * 100) : null,
+      now,
+      started,
+      up: started ? -parseXenTimestamp(started) : null,
+      version: guest?.version ?? null,
+      driversOnly: !!guest && !guest.version && guest.drivers,
+      outdated: guest?.version && best && compareToolsVersions(guest.version, best) < 0 ? best : null,
+    };
+  });
+  type Row = (typeof rows)[number];
+
+  const wanted = search.trim().toLowerCase();
+  const shown = rows.filter(
+    (r) =>
+      (onHost === ALL_HOSTS || r.hostRef === onHost) &&
+      (!wanted || r.vm.nameLabel.toLowerCase().includes(wanted) || (r.host ?? "").toLowerCase().includes(wanted)),
+  );
+  // Without a value always last, whichever way it is sorted.
+  const by = <T,>(pick: (r: Row) => T | null, compare: (a: T, b: T) => number) => (a: Row, b: Row) => {
+    const [x, y] = [pick(a), pick(b)];
+    if (x === null || y === null) return Number(x === null) - Number(y === null);
+    return sort.down ? compare(y, x) : compare(x, y);
+  };
+  const number = (a: number, b: number) => a - b;
+  const orders: Record<SortKey, (a: Row, b: Row) => number> = {
+    name: by((r) => r.vm.nameLabel, natural),
+    status: by((r) => ORDER[r.vm.powerState], number),
+    cpu: by((r) => r.cpu, number),
+    memory: by((r) => r.memory, number),
+    host: by((r) => r.host, natural),
+    uptime: by((r) => r.up, number),
+    tools: by((r) => r.version, compareToolsVersions),
+  };
+  shown.sort((a, b) => orders[sort.key](a, b) || natural(a.vm.nameLabel, b.vm.nameLabel) || a.vm.ref.localeCompare(b.vm.ref));
+
+  // Only what is in view counts as selected: nothing is shut down unseen.
+  const chosen = shown.filter((r) => selected.has(r.vm.ref)).map((r) => r.vm);
+  const fitting = (a: Action) => chosen.filter(ACTIONS[a].fits);
+  const allSelected = shown.length > 0 && chosen.length === shown.length;
+  const hosts = Object.values(conn.hostRecords).sort((a, b) => natural(a.nameLabel, b.nameLabel));
 
   const toggle = (ref: string, on: boolean) =>
     setSelected((s) => {
@@ -91,8 +202,33 @@ export function VmTable({
       return n;
     });
 
-  async function run(action: Bulk) {
-    const targets = fitting(action);
+  const head = (key: SortKey, label: string) => (
+    <TableHead aria-sort={sort.key === key ? (sort.down ? "descending" : "ascending") : undefined}>
+      <button
+        type="button"
+        className="inline-flex items-center gap-1 hover:text-foreground"
+        // The busiest first is what one looks for.
+        onClick={() => setSort((s) => (s.key === key ? { key, down: !s.down } : { key, down: key === "cpu" || key === "memory" }))}
+      >
+        {label}
+        {sort.key === key && (sort.down ? <ArrowDown className="h-3.5 w-3.5" /> : <ArrowUp className="h-3.5 w-3.5" />)}
+      </button>
+    </TableHead>
+  );
+
+  async function openConsole(vm: XenVM) {
+    setOpening(vm.ref);
+    setResult(null);
+    try {
+      await openVmConsole(conn, vm.ref, vm.nameLabel);
+    } catch (err) {
+      setResult(`The console of ${vm.nameLabel} could not be opened: ${err instanceof Error ? err.message : "no response"}`);
+    } finally {
+      setOpening(null);
+    }
+  }
+
+  async function run(action: Action, targets: XenVM[]) {
     setConfirm(null);
     setResult(null);
     setProgress({ action, done: 0, total: targets.length });
@@ -102,7 +238,17 @@ export function VmTable({
       while (next < targets.length) {
         const vm = targets[next++];
         const powerAction =
-          action === "start" ? (vm.powerState === "Suspended" ? "resume" : "start") : action === "reboot" ? "clean_reboot" : force ? "hard_shutdown" : "clean_shutdown";
+          action === "start"
+            ? vm.powerState === "Suspended"
+              ? "resume"
+              : "start"
+            : action === "unpause"
+              ? "unpause"
+              : action === "reboot"
+                ? "clean_reboot"
+                : force
+                  ? "hard_shutdown"
+                  : "clean_shutdown";
         try {
           const res = await fetch("/api/xen", {
             method: "POST",
@@ -131,36 +277,75 @@ export function VmTable({
     setProgress(null);
     setForce(false);
     const ok = targets.length - failed.length;
+    // One VM that did as told shows it in its row.
     setResult(
-      `${BULK[action].label}: ${ok} of ${targets.length} done.${failed.length ? ` Failed: ${failed.join(", ")}.` : ""}`,
+      targets.length === 1 && !failed.length
+        ? null
+        : `${ACTIONS[action].label}: ${ok} of ${targets.length} done.${failed.length ? ` Failed: ${failed.join(", ")}.` : ""}`,
     );
-    if (!failed.length) setSelected(new Set());
+    if (!failed.length) setSelected((s) => new Set([...s].filter((ref) => !targets.some((vm) => vm.ref === ref))));
     await refreshHost(hostId);
   }
 
-  if (sorted.length === 0) return null;
+  const card = (toolbar: ReactNode, body: ReactNode) => (
+    <Card>
+      <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+        <CardTitle className="flex items-center gap-2 text-sm font-medium">
+          <Monitor className="h-4 w-4" />
+          {title}
+        </CardTitle>
+        {toolbar}
+      </CardHeader>
+      <CardContent>{body}</CardContent>
+    </Card>
+  );
 
-  return (
+  if (vms.length === 0) return card(null, <p className="py-4 text-center text-sm text-zinc-400">{empty}</p>);
+
+  return card(
+    <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+      <div className="relative min-w-40 flex-1 sm:w-56 sm:flex-none">
+        <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+        <Input
+          className="pl-8"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={xenHostRef ? "Search name" : "Search name or host"}
+          aria-label="Search VMs"
+        />
+      </div>
+      {!xenHostRef && hosts.length > 1 && (
+        <Select value={onHost} onValueChange={setOnHost}>
+          <SelectTrigger className="w-40" aria-label="Host">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            <SelectItem value={ALL_HOSTS}>All hosts</SelectItem>
+            {hosts.map((h) => (
+              <SelectItem key={h.ref} value={h.ref}>
+                {h.nameLabel}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+    </div>,
     <div className="space-y-3">
       {canAct && (chosen.length > 0 || progress || result) && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border bg-zinc-50 px-3 py-2 text-sm dark:bg-zinc-900">
           {progress ? (
             <span className="flex items-center gap-2">
               <Loader2 className="h-4 w-4 animate-spin" />
-              {BULK[progress.action].doing} {progress.done} of {progress.total}
+              {ACTIONS[progress.action].doing} {progress.done} of {progress.total}
             </span>
           ) : chosen.length > 0 ? (
             <>
               <span className="mr-1">{chosen.length} selected</span>
-              <Button size="sm" variant="outline" disabled={!fitting("start").length} onClick={() => setConfirm("start")}>
-                <Play className="mr-1.5 h-3.5 w-3.5" /> Start ({fitting("start").length})
-              </Button>
-              <Button size="sm" variant="outline" disabled={!fitting("shutdown").length} onClick={() => setConfirm("shutdown")}>
-                <Square className="mr-1.5 h-3.5 w-3.5" /> Shut Down ({fitting("shutdown").length})
-              </Button>
-              <Button size="sm" variant="outline" disabled={!fitting("reboot").length} onClick={() => setConfirm("reboot")}>
-                <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Reboot ({fitting("reboot").length})
-              </Button>
+              {BULK.map((a) => (
+                <Button key={a} size="sm" variant="outline" disabled={!fitting(a).length} onClick={() => setConfirm({ action: a, vms: fitting(a) })}>
+                  <span className="mr-1.5">{ACTIONS[a].icon}</span> {ACTIONS[a].label} ({fitting(a).length})
+                </Button>
+              ))}
               <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
                 Clear
               </Button>
@@ -180,70 +365,158 @@ export function VmTable({
                   aria-label="Select all VMs"
                   checked={allSelected}
                   disabled={!!progress}
-                  onChange={(e) => setSelected(e.target.checked ? new Set(sorted.map((v) => v.ref)) : new Set())}
+                  onChange={(e) => setSelected(e.target.checked ? new Set(shown.map((r) => r.vm.ref)) : new Set())}
                 />
               </TableHead>
             )}
-            <TableHead>Name</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>vCPUs</TableHead>
-            <TableHead>Memory</TableHead>
-            <TableHead>Type</TableHead>
-            {showHost && <TableHead>Host</TableHead>}
+            {head("name", "Name")}
+            {head("status", "Status")}
+            {head("cpu", "CPU")}
+            {head("memory", "Memory")}
+            {!xenHostRef && head("host", "Host")}
+            {head("uptime", "Uptime")}
+            {head("tools", "VM Tools")}
+            {canAct && <TableHead className="w-20">Actions</TableHead>}
           </TableRow>
         </TableHeader>
         <TableBody>
-          {sorted.map((vm) => (
-            <TableRow
-              key={vm.ref}
-              className="cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-900"
-              onClick={() => selectVm(vm.ref)}
-            >
-              {canAct && (
-                <TableCell onClick={(e) => e.stopPropagation()}>
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${vm.nameLabel}`}
-                    checked={selected.has(vm.ref)}
-                    disabled={!!progress}
-                    onChange={(e) => toggle(vm.ref, e.target.checked)}
+          {shown.length === 0 && (
+            <TableRow>
+              <TableCell colSpan={9} className="py-6 text-center text-zinc-400">
+                No VM matches
+              </TableCell>
+            </TableRow>
+          )}
+          {shown.map((r) => {
+            const { vm } = r;
+            const vcpus = vm.vcpusAtStartup || vm.vcpusMax;
+            const cpus = `${vcpus} vCPU${vcpus === 1 ? "" : "s"}`;
+            const memory = formatBytes(r.now?.memoryTotal || vm.memoryDynamicMax || vm.memoryStaticMax);
+            const menu = (Object.keys(ACTIONS) as Action[]).filter((a) => ACTIONS[a].fits(vm));
+            return (
+              <TableRow
+                key={vm.ref}
+                className="cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-900"
+                onClick={() => selectVm(vm.ref)}
+              >
+                {canAct && (
+                  <TableCell onClick={(e) => e.stopPropagation()}>
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${vm.nameLabel}`}
+                      checked={selected.has(vm.ref)}
+                      disabled={!!progress}
+                      onChange={(e) => toggle(vm.ref, e.target.checked)}
+                    />
+                  </TableCell>
+                )}
+                <TableCell className="font-medium">{vm.nameLabel}</TableCell>
+                <TableCell>
+                  <Badge variant="outline" className={`${powerStateBadge[vm.powerState]} gap-1`}>
+                    {powerStateIcon[vm.powerState]}
+                    {vm.powerState}
+                  </Badge>
+                </TableCell>
+                <TableCell>
+                  <UsageBar percent={r.cpu} title={cpus} />
+                </TableCell>
+                <TableCell>
+                  <UsageBar
+                    percent={r.memory}
+                    title={
+                      r.memory !== null
+                        ? `${formatBytes(r.now!.memoryUsed!)} of ${memory} in use`
+                        : r.now?.memoryTotal
+                          ? `${memory}, how much is in use only the VM Tools tell`
+                          : memory
+                    }
                   />
                 </TableCell>
-              )}
-              <TableCell className="font-medium">{vm.nameLabel}</TableCell>
-              <TableCell>
-                <Badge variant="outline" className={`${powerStateBadge[vm.powerState]} gap-1`}>
-                  {powerStateIcon[vm.powerState]}
-                  {vm.powerState}
-                </Badge>
-              </TableCell>
-              <TableCell>{vm.vcpusMax}</TableCell>
-              <TableCell>{formatBytes(vm.memoryStaticMax)}</TableCell>
-              <TableCell className="text-xs uppercase">{vm.domainType || "N/A"}</TableCell>
-              {showHost && (
-                <TableCell className="text-zinc-500">
-                  {conn.hostRecords[vm.residentOn]?.nameLabel || (vm.powerState === "Halted" ? "-" : "Unknown")}
+                {!xenHostRef && (
+                  <TableCell className="text-zinc-500" title={r.host && !r.on ? "Home server" : undefined}>
+                    {r.host ?? "–"}
+                  </TableCell>
+                )}
+                <TableCell className="text-zinc-500">{r.started ? formatUptime(r.started) : "–"}</TableCell>
+                <TableCell
+                  className={r.outdated ? "text-amber-600 dark:text-amber-500" : "text-zinc-500"}
+                  title={
+                    r.outdated
+                      ? `Older than ${r.outdated}, the newest in this pool`
+                      : r.driversOnly
+                        ? "I/O drivers installed, Management Agent not installed"
+                        : undefined
+                  }
+                >
+                  {r.version ?? (r.driversOnly ? "No Agent" : tools && vm.powerState === "Running" ? "Not detected" : "–")}
                 </TableCell>
-              )}
-            </TableRow>
-          ))}
+                {canAct && (
+                  <TableCell onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        className="h-8 w-8"
+                        title="Console"
+                        aria-label={`Console of ${vm.nameLabel}`}
+                        disabled={vm.powerState !== "Running" || opening !== null}
+                        onClick={() => openConsole(vm)}
+                      >
+                        {opening === vm.ref ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Terminal className="h-3.5 w-3.5" />}
+                      </Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            className="h-8 w-8"
+                            title="Power"
+                            aria-label={`Power of ${vm.nameLabel}`}
+                            disabled={!!progress}
+                          >
+                            <Power className="h-3.5 w-3.5" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          {menu.map((a) => (
+                            <DropdownMenuItem key={a} onClick={() => setConfirm({ action: a, vms: [vm] })}>
+                              {ACTIONS[a].icon}
+                              <span className="ml-2">{labelFor(a, vm)}</span>
+                            </DropdownMenuItem>
+                          ))}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </TableCell>
+                )}
+              </TableRow>
+            );
+          })}
         </TableBody>
       </Table>
+      {missing.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          No performance data from {missing.map((ref) => conn.hostRecords[ref]?.nameLabel ?? "a host").join(", ")}
+        </p>
+      )}
 
       <AlertDialog open={confirm !== null} onOpenChange={(o) => !o && (setConfirm(null), setForce(false))}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {confirm && `${BULK[confirm].label} ${fitting(confirm).length} VM${fitting(confirm).length === 1 ? "" : "s"}?`}
+              {confirm &&
+                (confirm.vms.length === 1
+                  ? `${labelFor(confirm.action, confirm.vms[0])} ${confirm.vms[0].nameLabel}?`
+                  : `${ACTIONS[confirm.action].label} ${confirm.vms.length} VMs?`)}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {confirm &&
-                `${fitting(confirm).slice(0, 10).map((v) => v.nameLabel).join(", ")}${fitting(confirm).length > 10 ? ", …" : ""} will be ${
-                  confirm === "start" ? "started" : confirm === "reboot" ? "rebooted" : "shut down"
+                `${confirm.vms.slice(0, 10).map((v) => v.nameLabel).join(", ")}${confirm.vms.length > 10 ? ", …" : ""} will be ${
+                  confirm.vms.length === 1 && labelFor(confirm.action, confirm.vms[0]) === "Resume" ? "resumed" : ACTIONS[confirm.action].done
                 }.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {confirm === "shutdown" && (
+          {confirm?.action === "shutdown" && (
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
               Force shut down
@@ -251,10 +524,12 @@ export function VmTable({
           )}
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => confirm && run(confirm)}>{confirm ? BULK[confirm].label : ""}</AlertDialogAction>
+            <AlertDialogAction onClick={() => confirm && run(confirm.action, confirm.vms)}>
+              {confirm ? (confirm.vms.length === 1 ? labelFor(confirm.action, confirm.vms[0]) : ACTIONS[confirm.action].label) : ""}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </div>,
   );
 }

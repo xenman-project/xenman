@@ -858,23 +858,16 @@ export function XenHostDetail() {
 
           {/* ── VMs Tab ── */}
           <TabsContent value="vms">
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-sm font-medium">
-                  <Monitor className="h-4 w-4" />
-                  Resident Virtual Machines
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                {residentVms.length === 0 ? (
-                  <p className="py-4 text-center text-sm text-zinc-400">
-                    No VMs on this host
-                  </p>
-                ) : (
-                  <VmTable hostId={hostId} conn={conn} vms={residentVms} canAct={canAct} />
-                )}
-              </CardContent>
-            </Card>
+            <VmTable
+              key={`${hostId}:${xenHostRef}`}
+              hostId={hostId}
+              conn={conn}
+              vms={residentVms}
+              canAct={canAct}
+              xenHostRef={xenHostRef}
+              title="Resident Virtual Machines"
+              empty="No VMs on this host"
+            />
           </TabsContent>
 
           <TabsContent value="performance">

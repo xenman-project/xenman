@@ -18,6 +18,7 @@ pool-membership
 pvs
 pwchange
 rrd
+vm-usage
 secret root
 security
 session-handle

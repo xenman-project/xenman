@@ -1974,6 +1974,19 @@ function rpc(method, p) {
         // vm-tools: the XenServer VM Tools as a Windows guest reports them (agent, then each driver).
         ...(flag("vm-tools") ? { PV_drivers_detected: true, PV_drivers_version: { major: "9", minor: "4", micro: "2", build: "17", xennet: "XenServer 9.4.2.17", xeniface: "XenServer 9.4.2.17", xenvif: "XenServer 9.4.2.17", xenvbd: "XenServer 9.4.1.152", xenbus: "XenServer 9.4.1.152" } } : {}) };
     }
+    // vm-tools: web-01 a Windows VM with old tools beside db-01 with newer ones,
+    // a Linux VM with the higher number of its own, one with drivers but no agent.
+    case "VM_guest_metrics.get_all_records": {
+      if (!flag("vm-tools")) return {};
+      const v = (major, minor, micro, build) => ({ major, minor, micro, build });
+      const win = { distro: "windows", name: "Microsoft Windows Server 2022 Standard|C:\\Windows" };
+      return {
+        "OpaqueRef:gm-vm-1": { os_version: win, PV_drivers_detected: true, PV_drivers_version: v("9", "4", "0", "10") },
+        "OpaqueRef:gm-vm-2": { os_version: win, PV_drivers_detected: true, PV_drivers_version: v("9", "6", "0", "19") },
+        "OpaqueRef:gm-vm-4": { os_version: { distro: "debian", name: "Debian GNU/Linux 13 (trixie)" }, PV_drivers_detected: true, PV_drivers_version: v("10", "0", "0", "1") },
+        "OpaqueRef:gm-vm-5": { os_version: {}, PV_drivers_detected: true, PV_drivers_version: { xennet: "XenServer 9.1.8.6" } },
+      };
+    }
     case "VM.get_power_state": return st.vms[h].power;
     case "VM.get_all_records":
       return Object.fromEntries(Object.entries(st.vms).map(([r, v]) => [r, { name_label: v.name, power_state: v.power, resident_on: v.resident, is_control_domain: Boolean(v.dom0),

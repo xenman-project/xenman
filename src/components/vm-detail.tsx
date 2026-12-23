@@ -76,6 +76,8 @@ import { VmPowerState } from "@/lib/types";
 import { CheckCircle, XCircle, Settings, MonitorUp } from "lucide-react";
 import { downloadRdpFile, rdpAddress } from "@/lib/rdp-file";
 import { vifIpAddresses } from "@/lib/vif-ip";
+import { formatUptime, parseXenTimestamp } from "@/lib/xen-time";
+import { openVmConsole } from "@/lib/open-vm-console";
 import { VmSettingsDialog } from "@/components/vm-settings-dialog";
 import { MemoryTab } from "@/components/memory/memory-tab";
 import { ConvertToTemplateDialog, CopyVmDialog, SnapshotTemplateDialog } from "@/components/vm/copy-vm-dialog";
@@ -89,31 +91,6 @@ function formatBytes(bytes: number): string {
   const sizes = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
-}
-
-function parseXenTimestamp(ts: string): number {
-  // XenServer format: "20230101T12:00:00Z" (yyyyMMddTHH:mm:ssZ) — no dashes in date
-  const m = ts.match(/^(\d{4})(\d{2})(\d{2})T(\d{2}):(\d{2}):(\d{2})Z?$/);
-  if (m) return Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`);
-  // Fallback for compact format without colons: "20230101T120000Z"
-  const m2 = ts.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z?$/);
-  if (m2) return Date.parse(`${m2[1]}-${m2[2]}-${m2[3]}T${m2[4]}:${m2[5]}:${m2[6]}Z`);
-  return Date.parse(ts);
-}
-
-function formatUptime(isoTimestamp: string): string {
-  const start = parseXenTimestamp(isoTimestamp);
-  if (isNaN(start)) return "—";
-  let seconds = Math.floor((Date.now() - start) / 1000);
-  if (seconds < 0) seconds = 0;
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const parts: string[] = [];
-  if (days > 0) parts.push(`${days}d`);
-  if (hours > 0) parts.push(`${hours}h`);
-  if (parts.length === 0 || (days === 0 && minutes > 0)) parts.push(`${minutes}m`);
-  return parts.join(" ");
 }
 
 const powerStateColor: Record<VmPowerState, string> = {
@@ -493,35 +470,7 @@ function VmDetailView({ hostId, vmRef }: { hostId: string; vmRef: string }) {
   async function handleConsole() {
     setConsoleLoading(true);
     try {
-      const res = await fetch("/api/xen", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "vm_console",
-          host: conn.connectedVia || conn.host.address,
-          port: conn.host.port,
-          useSsl: conn.host.useSsl,
-          sessionRef: conn.session!.sessionRef,
-          vmRef,
-        }),
-      });
-      const data = await res.json();
-      if (data.available && data.url) {
-        const params = new URLSearchParams({
-          consoleUrl: data.url,
-          sessionId: conn.session!.sessionRef,
-          useSsl: String(conn.host.useSsl),
-          label: `Console: ${vm.nameLabel}`,
-          host: conn.connectedVia || conn.host.address,
-          port: String(conn.host.port),
-          vmRef: vmRef!,
-        });
-        window.open(
-          `/console?${params}`,
-          "_blank",
-          "width=1024,height=768,noopener,noreferrer",
-        );
-      }
+      await openVmConsole(conn, vmRef!, vm.nameLabel);
     } catch (err) {
       console.error("Console fetch failed:", err);
     } finally {

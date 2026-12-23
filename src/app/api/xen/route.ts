@@ -109,6 +109,7 @@ import {
   xenApiCall,
 } from "@/lib/xen-client";
 import type { XenRawEvent } from "@/lib/xen-client";
+import { guestToolsOf, latestVmUsage } from "@/lib/vm-usage";
 import { fetchRrdCached, isRrdPeriod, perfCharts, poolCharts, type SourceRequest } from "@/lib/xen-rrd";
 import { SOURCE_RE } from "@/lib/perf-sources";
 import {
@@ -883,7 +884,7 @@ const READ_ONLY_ACTIONS = new Set([
   "vm_export_status", "vm_snapshots", "vm_guest_metrics", "pool_wlb_status", "host_networking",
   "vm_copy_check", "vm_snapshot_to_template_check", "vm_import_targets", "vm_gpu", "sr_states", "host_maintenance_job_status", "pool_coordinator_options",
   "pvs_overview", "pvs_vm_status", "vmss_overview", "perfmon_get", "alert_mail_get",
-  "event_register", "event_poll", "event_poll_multi", "alerts_fetch", "rrd", "rrd_sources",
+  "event_register", "event_poll", "event_poll_multi", "alerts_fetch", "rrd", "rrd_sources", "vm_usage", "vm_tools",
 ]);
 
 /**
@@ -1661,6 +1662,33 @@ async function dispatch(request: NextRequest) {
         const at = reachableAt(poolOfSession, await xapi<string>("host.get_address", target));
         const rrd = await fetchRrdCached(at.host, at.port ?? port, useSsl, sessionRef, period, poolOfSession);
         return NextResponse.json(perfCharts(rrd, kind, uuid, requests));
+      }
+
+      case "vm_usage": {
+        // The VM list's CPU and memory: the newest values of every running VM,
+        // of the whole pool or of one host. As for "rrd", each host is asked at
+        // the address XAPI gives; one that does not answer is left out and named.
+        const xapi = <T,>(method: string, ...params: unknown[]) => xenApiCall<T>(host, port, useSsl, method, [sessionRef, ...params]);
+        if (hostRef !== undefined && !isXenRef(hostRef)) {
+          return NextResponse.json({ error: "Invalid hostRef" }, { status: 400 });
+        }
+        const refs = hostRef !== undefined ? [hostRef as string] : await xapi<string[]>("host.get_all");
+        const results = await Promise.allSettled(
+          refs.map(async (ref) => {
+            const at = reachableAt(poolOfSession, await xapi<string>("host.get_address", ref));
+            return latestVmUsage(await fetchRrdCached(at.host, at.port ?? port, useSsl, sessionRef, "now", poolOfSession));
+          }),
+        );
+        return NextResponse.json({
+          usage: Object.assign({}, ...results.map((r) => (r.status === "fulfilled" ? r.value : {}))),
+          missing: refs.filter((_, i) => results[i].status === "rejected"),
+        });
+      }
+
+      case "vm_tools": {
+        // The VM list's VM Tools column: one call for the whole pool.
+        const records = await xenApiCall<Record<string, Record<string, unknown>>>(host, port, useSsl, "VM_guest_metrics.get_all_records", [sessionRef]);
+        return NextResponse.json({ tools: guestToolsOf(records) });
       }
 
       case "rrd_sources": {

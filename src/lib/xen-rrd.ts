@@ -32,6 +32,13 @@ export const RRD_PERIODS: Record<RrdPeriod, { seconds: number; interval: number 
   "1y": { seconds: 365 * 86400, interval: 86400 },
 };
 
+/**
+ * Only the current values: two minutes, not a few seconds, so a host whose
+ * clock runs a little ahead or behind still answers with rows. One that is
+ * further off, or busy, is not waited for long.
+ */
+const RRD_NOW = { seconds: 120, interval: 5 };
+
 export function isRrdPeriod(p: unknown): p is RrdPeriod {
   return typeof p === "string" && p in RRD_PERIODS;
 }
@@ -274,9 +281,9 @@ export async function fetchRrd(
   port: number,
   useSsl: boolean,
   session: string,
-  period: RrdPeriod,
+  period: RrdPeriod | "now",
 ): Promise<RrdExport> {
-  const { seconds, interval } = RRD_PERIODS[period];
+  const { seconds, interval } = period === "now" ? RRD_NOW : RRD_PERIODS[period];
   const start = Math.floor(Date.now() / 1000) - seconds;
   const params = new URLSearchParams({
     session_id: session,
@@ -286,7 +293,7 @@ export async function fetchRrd(
     host: "true",
   });
   const res = await xenFetch(`${useSsl ? "https" : "http"}://${address}:${port}/rrd_updates?${params}`, {
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(period === "now" ? 10_000 : 30_000),
   });
   if (!res.ok) throw new Error(`The host answered ${res.status} for its performance data`);
   const text = await res.text();
@@ -301,7 +308,7 @@ const g = globalThis as unknown as { _xenmanRrdCache?: Map<string, { at: number;
 const cache = (g._xenmanRrdCache ??= new Map());
 
 /** fetchRrd, answered from a short cache per host address and period. */
-export function fetchRrdCached(address: string, port: number, useSsl: boolean, session: string, period: RrdPeriod, poolId = ""): Promise<RrdExport> {
+export function fetchRrdCached(address: string, port: number, useSsl: boolean, session: string, period: RrdPeriod | "now", poolId = ""): Promise<RrdExport> {
   // Per pool: hosts of two pools behind NAT may report the same internal address,
   // and a cache is no place to mix them up.
   const key = `${poolId}|${address}|${port}|${period}`;
