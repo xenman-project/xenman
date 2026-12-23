@@ -12,7 +12,7 @@ section of the version it leads to.
 - **IP addresses in the VM Network tab** – each network interface shows the addresses the guest reports, as in XenCenter.
 - **Online updates for the appliance** – new XenMan releases are found on GitHub and installed with one click, in a Stable, Beta or Development channel.
 - **Trusted certificates** – the appliance can trust the certificate authority of a firewall that inspects HTTPS.
-- **VM list** – current CPU and memory load, uptime and VM Tools version of each VM, with search, host filter, sorting, and console and power buttons in every row.
+- **VM list** – current CPU and memory load, uptime and VM Tools version of each VM, with search, host filter, sorting, and console and power buttons in every row. Shift selects several VMs at once.
 
 ### Security
 - **Code scanning findings** – 2FA recovery codes drawn evenly, and address checks in the settings that no longer slow down on crafted input.

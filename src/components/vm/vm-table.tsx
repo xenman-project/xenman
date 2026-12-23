@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, CircleDot, Loader2, Monitor, Pause, Play, Power, RotateCcw, Search, Square, Terminal } from "lucide-react";
 import type { HostConnection, VmPowerState, XenVM } from "@/lib/types";
 import { useXen } from "@/context/xen-context";
@@ -125,6 +125,8 @@ export function VmTable({
   const [onHost, setOnHost] = useState(ALL_HOSTS);
   const [sort, setSort] = useState<{ key: SortKey; down: boolean }>({ key: "name", down: false });
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  /** The box clicked last: with Shift, the next click reaches from there. */
+  const lastClicked = useRef<string | null>(null);
   const [confirm, setConfirm] = useState<{ action: Action; vms: XenVM[] } | null>(null);
   const [force, setForce] = useState(false);
   const [progress, setProgress] = useState<{ action: Action; done: number; total: number } | null>(null);
@@ -194,13 +196,22 @@ export function VmTable({
   const allSelected = shown.length > 0 && chosen.length === shown.length;
   const hosts = Object.values(conn.hostRecords).sort((a, b) => natural(a.nameLabel, b.nameLabel));
 
-  const toggle = (ref: string, on: boolean) =>
+  // With Shift every VM from the one clicked last to this one, as listed now.
+  const toggle = (ref: string, on: boolean, range: boolean) => {
+    const refs = shown.map((r) => r.vm.ref);
+    const from = range && lastClicked.current ? refs.indexOf(lastClicked.current) : -1;
+    const to = refs.indexOf(ref);
+    const these = from < 0 ? [ref] : refs.slice(Math.min(from, to), Math.max(from, to) + 1);
+    lastClicked.current = ref;
     setSelected((s) => {
       const n = new Set(s);
-      if (on) n.add(ref);
-      else n.delete(ref);
+      for (const r of these) {
+        if (on) n.add(r);
+        else n.delete(r);
+      }
       return n;
     });
+  };
 
   const head = (key: SortKey, label: string) => (
     <TableHead aria-sort={sort.key === key ? (sort.down ? "descending" : "ascending") : undefined}>
@@ -400,13 +411,14 @@ export function VmTable({
                 onClick={() => selectVm(vm.ref)}
               >
                 {canAct && (
-                  <TableCell onClick={(e) => e.stopPropagation()}>
+                  // Shift marks VMs here, not the text between the two clicks.
+                  <TableCell onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.shiftKey && e.preventDefault()}>
                     <input
                       type="checkbox"
                       aria-label={`Select ${vm.nameLabel}`}
                       checked={selected.has(vm.ref)}
                       disabled={!!progress}
-                      onChange={(e) => toggle(vm.ref, e.target.checked)}
+                      onChange={(e) => toggle(vm.ref, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey === true)}
                     />
                   </TableCell>
                 )}
