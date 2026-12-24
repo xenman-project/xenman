@@ -8,10 +8,20 @@ section of the version it leads to.
 
 ### Highlights
 
-#### VM list
-CPU and memory load, uptime and VM Tools version of every VM at a glance.
+#### Refined look
+Softer cards and lines and calmer colors, in the light and dark theme.
 
-![VM list](https://raw.githubusercontent.com/xenman-project/xenman/main/docs/releases/1.0.9/vm-list.png)
+![Dashboard](https://raw.githubusercontent.com/xenman-project/xenman/main/docs/releases/1.0.9/refined-look.png)
+
+#### VM list
+CPU and memory load, uptime and VM Tools version of every VM at a glance, with the columns each user picks.
+
+![VM list](https://raw.githubusercontent.com/xenman-project/xenman/main/docs/releases/1.0.9/vm-list-columns.png)
+
+#### Move virtual disks
+A disk moves to another storage repository while the VM keeps running.
+
+![Move Virtual Disk](https://raw.githubusercontent.com/xenman-project/xenman/main/docs/releases/1.0.9/move-disk.png)
 
 ### New
 - **Rolling Pool Upgrade (experimental)** – upgrades a pool to a new XenServer version one host at a time, as in XenCenter, in automatic or manual mode.
