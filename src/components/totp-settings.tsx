@@ -388,15 +388,25 @@ export function TotpSettingsCard({ username }: { username?: string }) {
 
         {(mode === "codes" || mode === "disable" || mode === "add" || mode === "remove") && !codes && !another && (
           <form onSubmit={mode === "codes" ? regenerate : proven} className="grid max-w-sm gap-3">
-            <p className="text-sm text-muted-foreground">
-              {mode === "codes"
-                ? "New recovery codes replace the old ones, which stop working."
-                : mode === "add"
-                  ? "A code from any of your apps signs you in. For a new phone, add it here and then remove the old one."
+            {mode === "add" ? (
+              // Said first: without a QR code in sight, adding looks impossible.
+              <>
+                <p className="text-sm font-medium">Confirm it is you first. The QR code for the new app comes next.</p>
+                <ol className="list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
+                  <li>Enter your password and a code from the app you already use.</li>
+                  <li>Scan the QR code with the new app.</li>
+                  <li>For a new phone, remove the old one afterwards.</li>
+                </ol>
+              </>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {mode === "codes"
+                  ? "New recovery codes replace the old ones, which stop working."
                   : mode === "remove"
                     ? `Codes from ${app?.name} stop working. Your other apps and the recovery codes stay.`
                     : "Turning it off signs you in with the password alone again."}
-            </p>
+              </p>
+            )}
             {mode !== "codes" && (
               <div className="grid gap-2">
                 <Label htmlFor="totp-action-pw">Password</Label>
@@ -404,7 +414,7 @@ export function TotpSettingsCard({ username }: { username?: string }) {
               </div>
             )}
             <div className="grid max-w-[12rem] gap-2">
-              <Label htmlFor="totp-action-code">{mode === "codes" ? "Code from the app" : "Code"}</Label>
+              <Label htmlFor="totp-action-code">{mode === "codes" ? "Code from the app" : mode === "add" ? "Code from your current app" : "Code"}</Label>
               <Input
                 id="totp-action-code"
                 value={code}
@@ -416,7 +426,9 @@ export function TotpSettingsCard({ username }: { username?: string }) {
               />
             </div>
             {mode !== "codes" && (
-              <p className="text-xs text-muted-foreground">From an app you have set up, or a recovery code if the phone is lost.</p>
+              <p className="text-xs text-muted-foreground">
+                {mode === "add" ? "If the old phone is lost, enter a recovery code instead." : "From an app you have set up, or a recovery code if the phone is lost."}
+              </p>
             )}
             {error && <p className="text-sm text-red-500">{error}</p>}
             <div className="flex gap-2">
@@ -426,7 +438,7 @@ export function TotpSettingsCard({ username }: { username?: string }) {
                 variant={mode === "disable" || mode === "remove" ? "destructive" : "default"}
                 disabled={busy || (mode === "codes" ? code.length !== 6 : !password || !proofComplete(code))}
               >
-                {{ codes: "Make new codes", add: "Continue", remove: "Remove", disable: "Turn off" }[mode]}
+                {{ codes: "Make new codes", add: "Show QR code", remove: "Remove", disable: "Turn off" }[mode]}
               </Button>
               <Button type="button" size="sm" variant="outline" onClick={reset} disabled={busy}>
                 Cancel
