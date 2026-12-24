@@ -48,7 +48,7 @@ export default function MainLayout({
                 <main className="flex min-h-0 flex-1 overflow-hidden">{children}</main>
                 {/* Recent Tasks, docked under every view (from md up; a phone shows a card in the overview). */}
                 <TaskDock />
-                <footer className="hidden shrink-0 border-t border-zinc-200 bg-[var(--shell-canvas)] px-4 py-1.5 md:flex items-center justify-between text-[11px] text-zinc-400 dark:border-zinc-800">
+                <footer className="hidden shrink-0 bg-[var(--shell-canvas)] px-4 py-1.5 md:flex items-center justify-between text-[11px] text-zinc-400">
                   <span className="font-mono">{process.env.NEXT_PUBLIC_GIT_COMMIT}</span>
                 </footer>
               </div>

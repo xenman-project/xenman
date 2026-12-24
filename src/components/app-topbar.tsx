@@ -99,7 +99,7 @@ export function AppTopBar() {
   );
 }
 
-/** The white strip above every page: where one is, with each step a way back. */
+/** The line above every page: where one is, with each step a way back. */
 export function AppBreadcrumb() {
   const pathname = usePathname();
   const { state, selectHost, selectXenHost } = useXen();
@@ -141,7 +141,7 @@ export function AppBreadcrumb() {
   }
 
   return (
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-zinc-200 bg-white px-4 text-xs dark:border-zinc-800 dark:bg-zinc-900">
+    <div className="flex h-9 shrink-0 items-center gap-1 px-6 pt-2 text-xs">
       {steps.map((step, i) => {
         const last = i === steps.length - 1;
         return (

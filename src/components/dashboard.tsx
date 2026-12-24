@@ -58,10 +58,10 @@ const powerStateBadge: Record<VmPowerState, string> = {
 // The donut's colours.
 const STATE_COLORS = {
   running: "#23a3b4",
-  halted: "#a98ae0",
-  paused: "#b9a227",
+  halted: "#8b9ca1",
+  paused: "#f59e0b",
   // Disconnected, unregistered.
-  bad: "#c0459b",
+  bad: "#e5484d",
   grey: "#a1a1aa",
 };
 
@@ -200,7 +200,7 @@ function CapacityRow({
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
           <div
             className={`h-full rounded-full transition-all ${
-              percent > 90 ? "bg-red-500" : percent > 75 ? "bg-amber-500" : "bg-[#1f5ef0]"
+              percent > 90 ? "bg-red-500" : percent > 75 ? "bg-amber-500" : "bg-primary"
             }`}
             style={{ width: `${Math.min(percent, 100)}%` }}
           />

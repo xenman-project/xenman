@@ -28,6 +28,7 @@ CPU and memory load, uptime and VM Tools version of every VM at a glance.
 - **Code scanning findings** – 2FA recovery codes drawn evenly, and address checks in the settings that no longer slow down on crafted input.
 
 ### Changed
+- **Refined look** – softer cards and lines and calmer colors, in the light and dark theme.
 - **Update packages** – no longer carry the project's source files, tests and docs.
 
 ### Fixed

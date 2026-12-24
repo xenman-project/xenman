@@ -2165,7 +2165,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
 
       {/* The pages, below the tree: the tree is what one works in, these are
           visited now and then. */}
-      <nav className="shrink-0 space-y-0.5 border-t border-[var(--shell-nav-line)] p-2">
+      <nav className="shrink-0 space-y-0.5 p-2">
         <NavItem icon={Settings} label="Settings" href="/settings" active={pathname === "/settings"} />
         {/* Unlike Users and the audit log, what a pool reports is operational
             information every role needs — the pool grant does the scoping. */}

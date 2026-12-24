@@ -48,11 +48,11 @@
 }
 
 :root {
-  /* The look: small radii, petrol for the frame and the primary action,
-     a cool grey canvas the white tiles sit on. */
-  --radius: 0.375rem;
+  /* The look: soft radii and lines, petrol for the frame and the primary
+     action, a pale canvas the white tiles sit on. */
+  --radius: 0.625rem;
   --background: oklch(1 0 0);
-  --foreground: oklch(0.21 0.01 230);
+  --foreground: #10262b;
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.21 0.01 230);
   --popover: oklch(1 0 0);
@@ -61,12 +61,12 @@
   --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.96 0.004 230);
   --secondary-foreground: oklch(0.28 0.03 225);
-  --muted: oklch(0.96 0.004 230);
-  --muted-foreground: oklch(0.52 0.012 230);
+  --muted: #e3eaeb;
+  --muted-foreground: #5c6f73;
   --accent: oklch(0.95 0.012 215);
   --accent-foreground: oklch(0.28 0.03 225);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.91 0.006 230);
+  --border: #e1e8e9;
   --input: oklch(0.88 0.008 230);
   --ring: oklch(0.55 0.09 215);
   --chart-1: oklch(0.52 0.22 262);
@@ -84,24 +84,24 @@
   --sidebar-ring: oklch(0.708 0 0);
   /* The frame: top bar, navigation, the active entry's pill. */
   /* Bar and navigation share one petrol. */
-  --shell-bar: #003d48;
-  --shell-nav: #003d48;
-  --shell-nav-hover: #0a4e5a;
-  --shell-nav-active: #05758a;
-  --shell-nav-line: #11525e;
-  --shell-canvas: #e6e6e6;
+  --shell-bar: #00343d;
+  --shell-nav: #00343d;
+  --shell-nav-hover: #0b444e;
+  --shell-nav-active: #0d5663;
+  --shell-nav-line: #0e444e;
+  --shell-canvas: #f2f5f5;
   --shell-link: #0b66c3;
 }
 
 /* On the root only: the navigation carries .dark too, and must keep the
    frame colours of the theme the page is in. */
 :root.dark {
-  --shell-bar: #01262e;
-  --shell-nav: #01262e;
-  --shell-nav-hover: #083b45;
-  --shell-nav-active: #04606f;
-  --shell-nav-line: #0b3f49;
-  --shell-canvas: #0a181c;
+  --shell-bar: #07191d;
+  --shell-nav: #07191d;
+  --shell-nav-hover: #0f2a30;
+  --shell-nav-active: #12404a;
+  --shell-nav-line: #10292f;
+  --shell-canvas: #0a1f24;
   --shell-link: #5ab4e6;
   /* The dark theme is the light one dimmed. Every grey takes a
      touch of the frame's petrol, so the content belongs to the bar and the
@@ -115,29 +115,29 @@
   --color-zinc-500: #6c858b;
   --color-zinc-600: #4b646a;
   --color-zinc-700: #30484e;
-  --color-zinc-800: #1d343a;
-  --color-zinc-900: #12262b;
+  --color-zinc-800: #17343b;
+  --color-zinc-900: #0a1f24;
   --color-zinc-950: #0a181c;
 }
 
 .dark {
-  --background: #0a181c;
-  --foreground: #e9f1f2;
-  --card: #12262b;
-  --card-foreground: #e9f1f2;
-  --popover: #12262b;
+  --background: #0a1f24;
+  --foreground: #eaf4f5;
+  --card: #0f282e;
+  --card-foreground: #eaf4f5;
+  --popover: #122e35;
   --popover-foreground: #e9f1f2;
-  --primary: #0d8aa0;
+  --primary: #0f8ea3;
   --primary-foreground: #ffffff;
   --secondary: #1d343a;
   --secondary-foreground: #e9f1f2;
-  --muted: #1d343a;
-  --muted-foreground: #91a8ad;
+  --muted: #16343b;
+  --muted-foreground: #8fabb1;
   --accent: #1d343a;
   --accent-foreground: #e9f1f2;
   --destructive: oklch(0.704 0.191 22.216);
-  --border: rgb(150 205 215 / 13%);
-  --input: rgb(150 205 215 / 18%);
+  --border: rgb(160 215 225 / 9%);
+  --input: rgb(160 215 225 / 14%);
   --ring: #3fa9bb;
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
@@ -193,4 +193,10 @@
   --input: #2a6574;
   background-color: var(--shell-nav);
   color: #dbe7ea;
+}
+
+/* A status badge is its tint alone, without an outline. Badges with no tint
+   (a plain outline) keep theirs. */
+[data-slot="badge"]:is([class*="border-emerald-"], [class*="border-amber-"], [class*="border-red-"], [class*="border-sky-"], [class*="border-blue-"], [class*="border-orange-"], [class*="border-zinc-500/"]) {
+  border-color: transparent;
 }
