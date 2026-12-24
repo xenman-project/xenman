@@ -409,7 +409,8 @@ plan OpaqueRef:host-1
 check "  without the option: still refused" true "$(field 'd.plan.blockers.some(b=>b.includes("Shut down these VMs first"))' < $B)"
 
 echo "=== Workload Balancing, paused for the update ==="
-wait_job() { for _ in $(seq 120); do code $A "$JB?id=$ID" >/dev/null; [ "$(pool 'd.wlb.enabled')" = false ] && SAW=yes; [ "$(field 'd.job.state' < $B)" != running ] && break; sleep 0.5; done; }
+# Ended: the job is over and has resumed WLB, which it does right after it says "done".
+wait_job() { for _ in $(seq 120); do code $A "$JB?id=$ID" >/dev/null; [ "$(pool 'd.wlb.enabled')" = false ] && SAW=yes; [ "$(field 'd.job.state!=="running"&&!d.job.wlbPaused' < $B)" = true ] && break; sleep 0.5; done; }
 start_fake_with wlb-on
 plan pool
 check "the plan says so" true "$(field 'd.plan.warnings.some(w=>w.includes("Workload Balancing is paused during the update"))' < $B)"
