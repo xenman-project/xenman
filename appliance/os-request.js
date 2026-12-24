@@ -74,6 +74,11 @@ const RELEASE_KEY = process.env.RELEASE_KEY || "/etc/xenman/release-key.pub";
 // Both beside the result file, in the directory XenMan reads.
 const RELEASE_CHECK_FILE = path.join(path.dirname(RESULT_FILE), "release-check.json");
 const STAGED_PACKAGE = path.join(path.dirname(RESULT_FILE), "pending.xenup");
+// The newest XenServer VM Tools for Windows, from the address their Management
+// Agent asks for its own updates (9.4.0 and later). Only the version is taken.
+const VM_TOOLS_URL = process.env.VM_TOOLS_URL || "https://pvupdates.vmd.citrix.com/";
+const VM_TOOLS_FILE = path.join(path.dirname(RESULT_FILE), "vm-tools.json");
+const VM_TOOLS_VERSION_RE = /^\d{1,5}(\.\d{1,5}){3}$/;
 const RELEASE_TAG_RE = /^v\d{1,4}\.\d{1,4}\.\d{1,4}(?:-rc\.\d{1,4})?$/;
 const MAX_LIST_BYTES = 8 * 1024 * 1024;
 // As for an upload (appliance-update.ts); a package is about 60 MB.
@@ -419,13 +424,13 @@ function certificateIssuer(url) {
  * as apt relies on Debian's signatures over plain HTTP. The worst a party in
  * between can do is offer a wrong list.
  */
-async function fetchTo(url, out, { maxBytes, maxSeconds, accept, progress, tls }) {
+async function fetchTo(url, out, { maxBytes, maxSeconds, accept, progress, tls, from = "GitHub", allowed = releaseHostAllowed }) {
   const { spawn } = require("child_process");
   let current = url;
   for (let hop = 0; hop < 6; hop++) {
     let u;
-    try { u = new URL(current); } catch { throw new Error("GitHub sent an invalid address"); }
-    if (!releaseHostAllowed(u)) throw new Error(`refusing to connect to ${label(u.host)}`);
+    try { u = new URL(current); } catch { throw new Error(`${from} sent an invalid address`); }
+    if (!allowed(u)) throw new Error(`refusing to connect to ${label(u.host)}`);
     const args = ["-sS", "--proto", "=https", "--connect-timeout", "30", "--max-time", String(maxSeconds),
       "--max-filesize", String(maxBytes), "-o", out, "-w", "%{http_code} %{redirect_url}",
       "-H", "User-Agent: XenMan-Appliance", "-H", `Accept: ${accept}`];
@@ -463,7 +468,7 @@ async function fetchTo(url, out, { maxBytes, maxSeconds, accept, progress, tls }
     if (status !== "200") {
       let reason = "";
       try { reason = String(JSON.parse(fs.readFileSync(out, "utf-8")).message || ""); } catch { /* not JSON */ }
-      throw new Error(`GitHub answered HTTP ${label(status)}${reason ? ` (${label(reason)})` : ""}`);
+      throw new Error(`${from} answered HTTP ${label(status)}${reason ? ` (${label(reason)})` : ""}`);
     }
     return;
   }
@@ -501,8 +506,33 @@ function withTempDir(fn) {
     .finally(() => fs.rmSync(dir, { recursive: true, force: true }));
 }
 
+/**
+ * The newest VM Tools for Windows, for the VM list to compare with. On the way
+ * with the look for XenMan releases, never in its way: without an answer the
+ * last known version stays.
+ */
+async function vmToolsCheck() {
+  try {
+    const version = await withTempDir(async (dir) => {
+      const file = path.join(dir, "vm-tools.json");
+      await fetchTo(VM_TOOLS_URL, file, {
+        maxBytes: 64 * 1024, maxSeconds: 30, accept: "application/json", tls: { unverified: null }, from: "XenServer",
+        allowed: (u) => u.protocol === "https:" && u.host === new URL(VM_TOOLS_URL).host,
+      });
+      let v;
+      try { v = JSON.parse(fs.readFileSync(file, "utf-8")).version; } catch { /* below */ }
+      if (typeof v !== "string" || !VM_TOOLS_VERSION_RE.test(v)) throw new Error("XenServer sent no version");
+      return v;
+    });
+    writeFile(VM_TOOLS_FILE, JSON.stringify({ checkedAt: new Date().toISOString(), windows: version }, null, 2) + "\n", { mode: 0o644 });
+  } catch (err) {
+    log(`VM Tools version: ${err.message}`);
+  }
+}
+
 async function releaseCheck(base, done) {
   writeResult({ ...base, state: "running", message: "looking for XenMan releases" });
+  const vmTools = vmToolsCheck();
   const checkedAt = new Date().toISOString();
   const tls = { unverified: null };
   try {
@@ -515,9 +545,11 @@ async function releaseCheck(base, done) {
       if (!Array.isArray(list)) throw new Error("GitHub sent no release list");
       return list.map(releaseInfo).filter(Boolean);
     });
+    await vmTools;
     writeFile(RELEASE_CHECK_FILE, JSON.stringify({ checkedAt, unverified: tls.unverified, releases }, null, 2) + "\n", { mode: 0o644 });
     return done("done", `${releases.length} release${releases.length === 1 ? "" : "s"} found`);
   } catch (err) {
+    await vmTools;
     writeFile(RELEASE_CHECK_FILE, JSON.stringify({ checkedAt, error: err.message }, null, 2) + "\n", { mode: 0o644 });
     return done("failed", `could not reach GitHub: ${err.message}`);
   }

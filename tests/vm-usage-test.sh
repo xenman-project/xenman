@@ -45,6 +45,11 @@ console.log('empty', JSON.stringify(u.latestVmUsage({ step: 0, legend: [], rows:
 console.log('order', ['10.0.0.1','9.6.0.19','9.10.1','9.4.0.10','9.6'].sort(u.compareToolsVersions).join(' '));
 const n = u.newestTools([{version:'9.4.0.10',windows:true},{version:'9.6.0.19',windows:true},{version:'10.0.0.1',windows:false},{version:null,windows:false}]);
 console.log('newest', n.windows, n.other, u.newestTools([]).windows);
+const older = (...a) => { const o = u.olderTools(...a); return o ? o.than + (o.published ? '!' : '') : '-'; };
+console.log('published', older('9.6.0.19', true, n, '9.6.1.36'), older('9.6.1.36', true, n, '9.6.1.36'), older('9.6.1.16', true, n, '9.6.1.36'), older('9.7.0.1', true, n, '9.6.1.36'), older(null, true, n, '9.6.1.36'));
+console.log('pool', older('9.4.0.10', true, n, null), older('9.6.0.19', true, n, null), older('9.4.0.10', true, { windows: '9.7.0.1', other: null }, '9.6.1.36'));
+console.log('linux', older('8.4.0.1', false, n, '9.6.1.36'), older('10.0.0.1', false, n, '99.0.0.0'));
+console.log('os', ['Microsoft Windows Server 2022 Standard','Windows 11 Enterprise','Debian GNU/Linux 13 (trixie)','Ubuntu 24.04.1 LTS','Microsoft Windows Server 2012 R2 Datacenter','Windows 10 Pro','Red Hat Enterprise Linux release 9.4 (Plow)','CentOS Linux release 7.9.2009 (Core)','FreeBSD','Windows Vista','(odd)'].map(u.shortOs).join('|'));
 " 2>&1)
 check "the newest row that has values, the cores averaged" "a 30 3 4" "$(echo "$out" | grep '^a ')"
 check "without the VM Tools: how much is in use is not known" "b 50 null 2" "$(echo "$out" | grep '^b ')"
@@ -52,6 +57,11 @@ check "never recorded: nothing, and the host is not a VM" "c null null abc" "$(e
 check "an empty export" "empty {}" "$(echo "$out" | grep '^empty')"
 check "versions by number, not by letter" "order 9.4.0.10 9.6 9.6.0.19 9.10.1 10.0.0.1" "$(echo "$out" | grep '^order')"
 check "the newest, Windows and Linux apart" "newest 9.6.0.19 10.0.0.1 null" "$(echo "$out" | grep '^newest')"
+
+check "Windows against the published version, its first three numbers" "published 9.6.1.36! - - - -" "$(echo "$out" | grep '^published')"
+check "  without one, or behind the pool: against the pool" "pool 9.6.0.19 - 9.7.0.1" "$(echo "$out" | grep '^pool')"
+check "  Linux always against the pool" "linux 10.0.0.1 -" "$(echo "$out" | grep '^linux')"
+check "a system's name, short" "os Server 2022|Windows 11|Debian 13|Ubuntu 24.04|Server 2012 R2|Windows 10|Red Hat 9.4|CentOS Linux 7.9|FreeBSD|Windows Vista|(odd)" "$(echo "$out" | grep '^os')"
 
 "$NODE" $TESTS/fake-xapi.js $XPORT "$FX" > /var/tmp/vm-usage-fake.log 2>&1 & FPID=$!
 cd "$BUILD"
@@ -90,6 +100,10 @@ touch "$FX/vm-tools"
 check "in one call" "200 1" "$(N=$(calls 'VM_guest_metrics.get_all_records'); xen vm_tools ''; echo " $(( $(calls 'VM_guest_metrics.get_all_records') - N ))")"
 check "  versions and system" "9.4.0.10:true 9.6.0.19:true 10.0.0.1:false" "$(field '[1,2,4].map(n=>{const t=d.tools["OpaqueRef:gm-vm-"+n]; return t.version+":"+t.windows}).join(" ")' < $B)"
 check "  drivers without the agent, system unknown" "null true null" "$(field 'const t=d.tools["OpaqueRef:gm-vm-5"]; t.version+" "+t.drivers+" "+t.windows' < $B)"
+check "  the system by its name, none where the guest gave none" "Microsoft Windows Server 2022 Standard|Debian GNU/Linux 13 (trixie)|null" "$(field '[1,4,5].map(n=>String(d.tools["OpaqueRef:gm-vm-"+n].os)).join("|")' < $B)"
+check "  no published version known" null "$(field d.published < $B)"
+mkdir -p "$DATA/updates"; echo '{"checkedAt":"2026-12-24T10:00:00Z","windows":"9.6.1.36"}' > "$DATA/updates/vm-tools.json"
+check "  with one" "200 9.6.1.36" "$(xen vm_tools '') $(field d.published < $B)"
 
 echo "=== who may see it ==="
 for u in view1 view2; do
@@ -102,6 +116,24 @@ V1=$(field d.sessionRef < $B)
 check "a viewer with the pool" "200 200" "$(xen vm_usage '' "-b /var/tmp/vm-usage-view1" "$V1") $(xen vm_tools '' "-b /var/tmp/vm-usage-view1" "$V1")"
 check "  not one without it, with someone else's session" "403 403" "$(xen vm_usage '' "-b /var/tmp/vm-usage-view2") $(xen vm_tools '' "-b /var/tmp/vm-usage-view2")"
 check "nobody signed in" 401 "$(xen vm_usage '' "-H X-None:1")"
+echo "=== each user's columns ==="
+SET="$BASE/api/auth/settings"; V="-b /var/tmp/vm-usage-view1"
+set_() { code $1 -X PATCH $SET $J -d "$2"; }
+cols() { curl -sS $1 $SET | field 'JSON.stringify(d.vmColumns)+" "+d.autoRefresh'; }
+check "never chosen: the server says nothing" "undefined undefined" "$(cols "$A")"
+set_ "$A" '{"autoRefresh":false}' >/dev/null
+check "chosen, each once and in order" '200 ["os","cpu","tools"] false' "$(set_ "$A" '{"vmColumns":["tools","os","cpu","os"]}') $(cols "$A")"
+check "  a viewer has their own" '200 ["host"] undefined' "$(set_ "$V" '{"vmColumns":["host"]}') $(cols "$V")"
+check "  the other user's stay" '["os","cpu","tools"] false' "$(cols "$A")"
+for bad in '["os","evil"]' '"os"' '{"os":true}' '[1]' '[["os"]]'; do
+  check "  refused: $bad" 400 "$(set_ "$A" "{\"vmColumns\":$bad,\"autoRefresh\":true}")"
+done
+check "  nothing changed by those" '["os","cpu","tools"] false' "$(cols "$A")"
+check "Auto-Refresh leaves the columns" '200 ["os","cpu","tools"] true' "$(set_ "$A" '{"autoRefresh":true}') $(cols "$A")"
+check "none at all" '200 [] true' "$(set_ "$A" '{"vmColumns":[]}') $(cols "$A")"
+check "back to the default" '200 undefined true' "$(set_ "$A" '{"vmColumns":null}') $(cols "$A")"
+check "nobody signed in" 401 "$(set_ "-H X-None:1" '{"vmColumns":[]}')"
+
 check "asked every few seconds: not in the audit log" 0 "$(grep '"outcome":"success"' "$DATA/audit.jsonl" | grep -cE '"action":"(xen_)?vm_(usage|tools)"')"
 
 echo; echo "$pass passed, $fail failed"

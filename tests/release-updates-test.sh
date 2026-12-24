@@ -21,6 +21,7 @@ run() { # run [api base]; NOCA=1: the appliance does not trust the fake's certif
   CURL="$W/stub/curl" \
   OS_REQUEST_FILE="$W/data/updates/os-request.json" OS_RESULT_FILE="$W/data/updates/os-request-result.json" \
   RELEASES_API="${1:-https://127.0.0.1:$PORT/repos/test}" RELEASE_HOSTS="127.0.0.1:$PORT" \
+  VM_TOOLS_URL="${TOOLS_URL:-https://localhost:$PORT/tools}" \
   RELEASE_CA="$ca" RELEASE_TMP="$W/tmp" CA_BUNDLE="$W/fake/cert.pem" \
   XENUP="$APPL/xenup.js" RELEASE_KEY="$W/k/release-key.pub" \
   CA_DIR="$W/ca" CA_INFO="$W/etc/trusted-ca.json" UPDATE_CA="$W/stub/${UPDATE_CA_STUB:-update-ca}" \
@@ -79,6 +80,27 @@ check "the connection verified" null "$(checked 'd.unverified')"
 check "notes and page kept" "yes" "$(checked 'd.releases[0].notes.includes("something") && d.releases[0].url.startsWith("https://github.com/") ? "yes" : "no"')"
 check "asked as XenMan-Appliance" 1 "$(grep -c 'GET /repos/test/releases ua=XenMan-Appliance' "$W/fake/requests.log")"
 
+echo "=== the newest VM Tools, on the same way ==="
+tools() { "$NODE" -pe "const d=JSON.parse(require('fs').readFileSync('$W/data/updates/vm-tools.json','utf8')); $1" 2>/dev/null; }
+look() { req '{"id":"v1","action":"release-check","requestedBy":"admin"}'; run "$@" >/dev/null; }
+check "not found above: no version, the releases there" "no done" "$([ -e "$W/data/updates/vm-tools.json" ] && echo yes || echo no) $(result 'd.state')"
+echo '{"contains":{"xenguestagent":"9.6.1.16"},"version":"9.6.1.36","x64":{"url":"http://example.com/x.msi"}}' > "$W/fake/tools.json"
+echo "do not touch" > "$W/victim2"; ln -s "$W/victim2" "$W/data/updates/vm-tools.json"
+look
+check "the version, and nothing else of it" "done 9.6.1.36 checkedAt,windows" "$(result 'd.state') $(tools 'd.windows+" "+Object.keys(d).sort().join(",")')"
+check "a planted link replaced, not followed" "do not touch" "$(cat "$W/victim2")"
+for bad in 'not json' '{"version":"<b>9.7</b>"}' '{"version":9}' '[]' 'null' '{"version":"9.7"}'; do
+  echo "$bad" > "$W/fake/tools.json"; look
+  check "answer $bad: the last one stays, the releases there" "9.6.1.36 done 6" "$(tools d.windows) $(result 'd.state') $(checked 'd.releases.length')"
+done
+echo '{"version":"9.9.9.9"}' > "$W/fake/tools.json"; touch "$W/fake/tools-evil"; look; rm -f "$W/fake/tools-evil"
+check "sent to another host: not followed" "9.6.1.36 1 0" "$(tools d.windows) $(grep -c 'VM Tools version: refusing to connect to 127.0.0.1' "$W/out.txt") $(grep -c tools-elsewhere "$W/fake/requests.log")"
+TOOLS_URL="https://localhost:4799/" look
+check "no answer: the last one stays, the releases there" "9.6.1.36 done" "$(tools d.windows) $(result 'd.state')"
+echo '{"version":"9.6.2.5"}' > "$W/fake/tools.json"; look "https://127.0.0.1:$PORT/nothing-here"
+check "GitHub without an answer: the VM Tools all the same" "9.6.2.5 failed" "$(tools d.windows) $(result 'd.state')"
+look
+
 echo "=== channel rules ==="
 # Loaded from src/ by Node's type stripping; relative imports get their .ts.
 cat > "$W/hooks.mjs" <<'EOF'
@@ -103,12 +125,20 @@ const off = (ch, inst, built) => { const r = c.newestIn(releases, ch); return r 
 console.log('offer', off('development', 'v1.0.8'), off('beta', 'v1.0.8'), off('beta', 'v1.0.7'), off('development', 'v1.0.9-rc.3'));
 console.log('testbuild', off('development', 'v1.0.9-rc.3-4-g10fe116', '2026-12-20T09:00:00Z'), off('development', '10fe116', '2026-12-21T11:43:00Z'), off('development', '10fe116', null));
 console.log('order', c.compareVersions('1.0.9', '1.0.9-rc.9'), c.compareVersions('1.0.10', '1.0.9'), c.compareVersions('v1.0.9-rc.10', '1.0.9-rc.9'));
+const tf = '$W/data/updates/vm-tools.json', kept = fs.readFileSync(tf);
+const pub = (text) => { fs.writeFileSync(tf, text); return String(c.publishedVmTools()); };
+console.log('tools', c.publishedVmTools(), pub(JSON.stringify({ windows: '<script>' })), pub('null'), pub('{'));
+fs.writeFileSync(tf, kept);
+const now = Date.parse('2026-12-24T12:00:00Z'), hour = '2026-12-24T11:00:00Z', day = '2026-12-23T11:00:00Z';
+console.log('due', c.lookDue(undefined, true, true, now), c.lookDue(day, true, true, now), c.lookDue(hour, true, false, now), c.lookDue(hour, false, false, now), c.lookDue(hour, false, true, now));
 console.log('default', c.defaultChannel('v1.0.9-rc.3'), c.defaultChannel('v1.1.0'), c.defaultChannel('v1.1.0-rc.1'), c.defaultChannel('abc1234'));
 " 2>&1)
 check "newest per channel" "newest none 1.0.8 1.0.9-rc.3" "$(echo "$out" | grep '^newest')"
 check "offered only when newer" "offer 1.0.9-rc.3 none 1.0.8 none" "$(echo "$out" | grep '^offer')"
 check "a test build: releases published after it was built" "testbuild 1.0.9-rc.3 none 1.0.9-rc.3" "$(echo "$out" | grep '^testbuild')"
 check "final after its candidates, numbers not text" "order 1 1 1" "$(echo "$out" | grep '^order')"
+check "the VM Tools version read, anything else is none" "tools 9.6.2.5 null null null" "$(echo "$out" | grep '^tools')"
+check "looked for daily, once after a start without a VM Tools version" "due true true false true false" "$(echo "$out" | grep '^due')"
 check "Beta until the first stable runs" "default beta stable beta beta" "$(echo "$out" | grep '^default')"
 
 echo "=== release-fetch ==="
@@ -162,7 +192,8 @@ req '{"id":"p1","action":"release-check","requestedBy":"admin"}'
 run >/dev/null
 check "through the proxy" done "$(result 'd.state')"
 check "  CONNECT to GitHub" 1 "$(grep -c "^CONNECT 127.0.0.1:$PORT " "$W/fake/proxy.log")"
-check "  with its login" 1 "$(grep -c "auth=Basic $(printf 'proxyuser:s3cr@t' | base64)" "$W/fake/proxy.log")"
+check "  and to XenServer" 1 "$(grep -c "^CONNECT localhost:$PORT " "$W/fake/proxy.log")"
+check "  with its login" 2 "$(grep -c "auth=Basic $(printf 'proxyuser:s3cr@t' | base64)" "$W/fake/proxy.log")"
 check "  password never on a command line" 0 "$(grep -c 's3cr' "$W/curl-args.log")"
 rm -f "$W/apt/90xenman-proxy"
 

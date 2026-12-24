@@ -20,6 +20,8 @@ CPU and memory load, uptime and VM Tools version of every VM at a glance.
 - **Online updates for the appliance** – new XenMan releases are found on GitHub and installed with one click, in a Stable, Beta or Development channel.
 - **Trusted certificates** – the appliance can trust the certificate authority of a firewall that inspects HTTPS.
 - **VM list** – current CPU and memory load, uptime and VM Tools version of each VM, with search, host filter, sorting, and console and power buttons in every row. Shift selects several VMs at once.
+- **Choose the VM list columns** – each user picks the columns to show, including the operating system.
+- **VM Tools check** – the appliance looks up the newest VM Tools for Windows at XenServer (pvupdates.vmd.citrix.com) together with its own updates, and the VM list marks older ones.
 - **Several authenticator apps** – each user can add and remove their own 2FA apps under Settings > Account, also for a new or lost phone.
 
 ### Security

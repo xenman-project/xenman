@@ -1,17 +1,26 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, CircleDot, Loader2, Monitor, Pause, Play, Power, RotateCcw, Search, Square, Terminal } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, CircleDot, Loader2, Monitor, Pause, Play, Power, RotateCcw, Search, Square, Terminal } from "lucide-react";
 import type { HostConnection, VmPowerState, XenVM } from "@/lib/types";
+import { useTheme } from "@/context/theme-context";
 import { useXen } from "@/context/xen-context";
 import { openVmConsole } from "@/lib/open-vm-console";
-import { compareToolsVersions, newestTools } from "@/lib/vm-usage";
+import { compareToolsVersions, newestTools, olderTools, shortOs } from "@/lib/vm-usage";
+import { DEFAULT_VM_COLUMNS, VM_COLUMNS, VM_COLUMN_LABELS, type VmColumn } from "@/lib/vm-columns";
 import { formatUptime, parseXenTimestamp } from "@/lib/xen-time";
 import { useVmUsage } from "@/components/vm/use-vm-usage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -68,7 +77,11 @@ const BULK: Action[] = ["start", "shutdown", "reboot"];
 /** For one VM, a suspended one is resumed. */
 const labelFor = (action: Action, vm: XenVM) => (action === "start" && vm.powerState === "Suspended" ? "Resume" : ACTIONS[action].label);
 
-type SortKey = "name" | "status" | "cpu" | "memory" | "host" | "uptime" | "tools";
+type SortKey = "name" | "status" | VmColumn;
+/** How wide each column is at least, in rem. In a wider table their shares stay the same. */
+const WIDTH: Record<SortKey, number> = { name: 10, status: 7.1, os: 7.5, cpu: 8.15, memory: 8.15, host: 7.5, uptime: 5.3, tools: 6.5 };
+/** The check box and the buttons (w-10, w-24), which do not grow. */
+const FIXED_WIDTH = 2.5 + 6;
 const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 const ALL_HOSTS = "all";
 /** From here on a bar is amber. */
@@ -120,10 +133,11 @@ export function VmTable({
   empty: string;
 }) {
   const { selectVm, refreshHost } = useXen();
-  const { usage, missing, tools } = useVmUsage(conn, xenHostRef);
+  const { usage, missing, tools, published } = useVmUsage(conn, xenHostRef);
   const [search, setSearch] = useState("");
   const [onHost, setOnHost] = useState(ALL_HOSTS);
-  const [sort, setSort] = useState<{ key: SortKey; down: boolean }>({ key: "name", down: false });
+  const { vmColumns, setVmColumns } = useTheme();
+  const [sortedBy, setSort] = useState<{ key: SortKey; down: boolean }>({ key: "name", down: false });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** The box clicked last: with Shift, the next click reaches from there. */
   const lastClicked = useRef<string | null>(null);
@@ -132,6 +146,17 @@ export function VmTable({
   const [progress, setProgress] = useState<{ action: Action; done: number; total: number } | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
+
+  /** In the list of one host all have the same host. */
+  const offered = VM_COLUMNS.filter((c) => c !== "host" || !xenHostRef);
+  const columns = offered.filter((c) => vmColumns.includes(c));
+  const has = (c: VmColumn) => columns.includes(c);
+  const keys: SortKey[] = ["name", "status", ...columns];
+  // By a column that is hidden now nothing is sorted.
+  const sort = keys.includes(sortedBy.key) ? sortedBy : { key: "name" as const, down: false };
+  const minWidth = keys.reduce((sum, k) => sum + WIDTH[k], canAct ? FIXED_WIDTH : 0);
+  // The bars take what is left, without them the names.
+  const flexible: SortKey[] = has("cpu") || has("memory") ? ["cpu", "memory"] : ["name"];
 
   const isWindows = (vm: XenVM) => tools?.[vm.guestMetrics]?.windows ?? vm.platform.viridian === "true";
   // Measured against the pool, also in the list of one host.
@@ -145,7 +170,6 @@ export function VmTable({
     const on = vm.powerState === "Running" || vm.powerState === "Paused";
     const now = on ? usage[vm.uuid] : undefined;
     const guest = tools?.[vm.guestMetrics];
-    const best = isWindows(vm) ? newest.windows : newest.other;
     // Where it runs, for one that does not its home server, as XenCenter places it.
     const hostRef = conn.hostRecords[vm.residentOn] ? vm.residentOn : conn.hostRecords[vm.affinity] ? vm.affinity : null;
     const started = vm.powerState === "Running" && vm.startTime ? vm.startTime : null;
@@ -161,7 +185,8 @@ export function VmTable({
       up: started ? -parseXenTimestamp(started) : null,
       version: guest?.version ?? null,
       driversOnly: !!guest && !guest.version && guest.drivers,
-      outdated: guest?.version && best && compareToolsVersions(guest.version, best) < 0 ? best : null,
+      outdated: olderTools(guest?.version ?? null, isWindows(vm), newest, published),
+      os: guest?.os ?? null,
     };
   });
   type Row = (typeof rows)[number];
@@ -170,7 +195,7 @@ export function VmTable({
   const shown = rows.filter(
     (r) =>
       (onHost === ALL_HOSTS || r.hostRef === onHost) &&
-      (!wanted || r.vm.nameLabel.toLowerCase().includes(wanted) || (r.host ?? "").toLowerCase().includes(wanted)),
+      (!wanted || [r.vm.nameLabel, r.host ?? "", r.os ?? ""].some((v) => v.toLowerCase().includes(wanted))),
   );
   // Without a value always last, whichever way it is sorted.
   const by = <T,>(pick: (r: Row) => T | null, compare: (a: T, b: T) => number) => (a: Row, b: Row) => {
@@ -182,6 +207,7 @@ export function VmTable({
   const orders: Record<SortKey, (a: Row, b: Row) => number> = {
     name: by((r) => r.vm.nameLabel, natural),
     status: by((r) => ORDER[r.vm.powerState], number),
+    os: by((r) => r.os && shortOs(r.os), natural),
     cpu: by((r) => r.cpu, number),
     memory: by((r) => r.memory, number),
     host: by((r) => r.host, natural),
@@ -213,15 +239,19 @@ export function VmTable({
     });
   };
 
-  const head = (key: SortKey, label: string, width?: string) => (
-    <TableHead className={width} aria-sort={sort.key === key ? (sort.down ? "descending" : "ascending") : undefined}>
+  const head = (key: SortKey) => (
+    <TableHead
+      key={key}
+      style={flexible.includes(key) ? undefined : { width: `${(WIDTH[key] / minWidth) * 100}%` }}
+      aria-sort={sort.key === key ? (sort.down ? "descending" : "ascending") : undefined}
+    >
       <button
         type="button"
         className="inline-flex items-center gap-1 hover:text-foreground"
         // The busiest first is what one looks for.
-        onClick={() => setSort((s) => (s.key === key ? { key, down: !s.down } : { key, down: key === "cpu" || key === "memory" }))}
+        onClick={() => setSort(sort.key === key ? { key, down: !sort.down } : { key, down: key === "cpu" || key === "memory" })}
       >
-        {label}
+        {key === "name" ? "Name" : key === "status" ? "Status" : VM_COLUMN_LABELS[key]}
         {sort.key === key && (sort.down ? <ArrowDown className="h-3.5 w-3.5" /> : <ArrowUp className="h-3.5 w-3.5" />)}
       </button>
     </TableHead>
@@ -321,7 +351,7 @@ export function VmTable({
           className="pl-8"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder={xenHostRef ? "Search name" : "Search name or host"}
+          placeholder={xenHostRef ? "Search name or OS" : "Search name, host or OS"}
           aria-label="Search VMs"
         />
       </div>
@@ -340,6 +370,37 @@ export function VmTable({
           </SelectContent>
         </Select>
       )}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" className="gap-2 font-normal">
+            Columns
+            <ChevronDown className="h-4 w-4 opacity-50" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {offered.map((c) => (
+            <DropdownMenuCheckboxItem
+              key={c}
+              checked={has(c)}
+              onCheckedChange={(on) => setVmColumns(VM_COLUMNS.filter((v) => (v === c ? on : vmColumns.includes(v))))}
+              // Open until clicked elsewhere: several are often changed in a row.
+              onSelect={(e) => e.preventDefault()}
+            >
+              {VM_COLUMN_LABELS[c]}
+            </DropdownMenuCheckboxItem>
+          ))}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            disabled={vmColumns.join() === DEFAULT_VM_COLUMNS.join()}
+            onSelect={(e) => {
+              e.preventDefault();
+              setVmColumns(null);
+            }}
+          >
+            Reset to default
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>,
     <div className="space-y-3">
       {canAct && (chosen.length > 0 || progress || result) && (
@@ -367,7 +428,7 @@ export function VmTable({
       )}
 
       {/* Fixed shares: one long VM name must not push the other columns away. */}
-      <Table className="min-w-[58rem] table-fixed">
+      <Table className="table-fixed" style={{ minWidth: `${minWidth}rem` }}>
         <TableHeader>
           <TableRow>
             {canAct && (
@@ -381,20 +442,14 @@ export function VmTable({
                 />
               </TableHead>
             )}
-            {head("name", "Name", "w-[14%]")}
-            {head("status", "Status", "w-[13%]")}
-            {head("cpu", "CPU")}
-            {head("memory", "Memory")}
-            {!xenHostRef && head("host", "Host", "w-[9%]")}
-            {head("uptime", "Uptime", "w-[9%]")}
-            {head("tools", "VM Tools", "w-[11%]")}
+            {keys.map(head)}
             {canAct && <TableHead className="w-24">Actions</TableHead>}
           </TableRow>
         </TableHeader>
         <TableBody>
           {shown.length === 0 && (
             <TableRow>
-              <TableCell colSpan={9} className="py-6 text-center text-zinc-400">
+              <TableCell colSpan={keys.length + (canAct ? 2 : 0)} className="py-6 text-center text-zinc-400">
                 No VM matches
               </TableCell>
             </TableRow>
@@ -423,46 +478,61 @@ export function VmTable({
                     />
                   </TableCell>
                 )}
-                <TableCell className="font-medium break-words whitespace-normal">{vm.nameLabel}</TableCell>
+                <TableCell className="font-medium break-words whitespace-normal">
+                  {vm.nameLabel}
+                </TableCell>
                 <TableCell>
                   <Badge variant="outline" className={`${powerStateBadge[vm.powerState]} gap-1`}>
                     {powerStateIcon[vm.powerState]}
                     {vm.powerState}
                   </Badge>
                 </TableCell>
-                <TableCell>
-                  <UsageBar percent={r.cpu} title={cpus} />
-                </TableCell>
-                <TableCell>
-                  <UsageBar
-                    percent={r.memory}
-                    title={
-                      r.memory !== null
-                        ? `${formatBytes(r.now!.memoryUsed!)} of ${memory} in use`
-                        : r.now?.memoryTotal
-                          ? `${memory}, how much is in use only the VM Tools tell`
-                          : memory
-                    }
-                  />
-                </TableCell>
-                {!xenHostRef && (
+                {has("os") && (
+                  <TableCell className="break-words whitespace-normal text-zinc-500" title={r.os ?? undefined}>
+                    {r.os ? shortOs(r.os) : "–"}
+                  </TableCell>
+                )}
+                {has("cpu") && (
+                  <TableCell>
+                    <UsageBar percent={r.cpu} title={cpus} />
+                  </TableCell>
+                )}
+                {has("memory") && (
+                  <TableCell>
+                    <UsageBar
+                      percent={r.memory}
+                      title={
+                        r.memory !== null
+                          ? `${formatBytes(r.now!.memoryUsed!)} of ${memory} in use`
+                          : r.now?.memoryTotal
+                            ? `${memory}, how much is in use only the VM Tools tell`
+                            : memory
+                      }
+                    />
+                  </TableCell>
+                )}
+                {has("host") && (
                   <TableCell className="break-words whitespace-normal text-zinc-500" title={r.host && !r.on ? "Home server" : undefined}>
                     {r.host ?? "–"}
                   </TableCell>
                 )}
-                <TableCell className="text-zinc-500">{r.started ? formatUptime(r.started) : "–"}</TableCell>
-                <TableCell
-                  className={r.outdated ? "text-amber-600 dark:text-amber-500" : "text-zinc-500"}
-                  title={
-                    r.outdated
-                      ? `Older than ${r.outdated}, the newest in this pool`
-                      : r.driversOnly
-                        ? "I/O drivers installed, Management Agent not installed"
-                        : undefined
-                  }
-                >
-                  {r.version ?? (r.driversOnly ? "No Agent" : tools && vm.powerState === "Running" ? "Not detected" : "–")}
-                </TableCell>
+                {has("uptime") && <TableCell className="text-zinc-500">{r.started ? formatUptime(r.started) : "–"}</TableCell>}
+                {has("tools") && (
+                  <TableCell
+                    className={r.outdated ? "text-amber-600 dark:text-amber-500" : "text-zinc-500"}
+                    title={
+                      r.outdated
+                        ? r.outdated.published
+                          ? `${r.outdated.than} is available`
+                          : `Older than ${r.outdated.than}, the newest in this pool`
+                        : r.driversOnly
+                          ? "I/O drivers installed, Management Agent not installed"
+                          : undefined
+                    }
+                  >
+                    {r.version ?? (r.driversOnly ? "No Agent" : tools && vm.powerState === "Running" ? "Not detected" : "–")}
+                  </TableCell>
+                )}
                 {canAct && (
                   <TableCell onClick={(e) => e.stopPropagation()}>
                     <div className="flex items-center gap-1.5">

@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
+import { DEFAULT_VM_COLUMNS, parseVmColumns, type VmColumn } from "@/lib/vm-columns";
 
 type Theme = "light" | "dark" | "system";
 export type SidebarView = "hosts-and-vms" | "hosts-only" | "vms-only" | "folder-view" | "folder-only";
@@ -19,6 +20,9 @@ interface ThemeContextValue {
   setSearchMode: (mode: SearchMode) => void;
   eventPolling: boolean;
   setEventPolling: (enabled: boolean) => void;
+  vmColumns: VmColumn[];
+  /** null for the default columns. */
+  setVmColumns: (columns: VmColumn[] | null) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
@@ -31,6 +35,13 @@ const VALID_SIDEBAR_LAYOUTS: SidebarLayout[] = ["flat", "tree"];
 const SEARCH_MODE_KEY = "xen-search-mode";
 const VALID_SEARCH_MODES: SearchMode[] = ["dropdown", "filter"];
 const EVENT_POLLING_KEY = "xen-event-polling";
+const VM_COLUMNS_KEY = "xen-vm-columns";
+
+/** The browser's copy, so that the list does not jump on a reload. */
+function rememberVmColumns(columns: VmColumn[] | null) {
+  if (columns) localStorage.setItem(VM_COLUMNS_KEY, JSON.stringify(columns));
+  else localStorage.removeItem(VM_COLUMNS_KEY);
+}
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<Theme>("system");
@@ -39,6 +50,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [searchMode, setSearchModeState] = useState<SearchMode>("dropdown");
   // On unless the user switched it off (kept per user on the server).
   const [eventPolling, setEventPollingState] = useState(true);
+  // The VM list's columns, kept per user on the server as well.
+  const [vmColumns, setVmColumnsState] = useState<VmColumn[]>(DEFAULT_VM_COLUMNS);
+  const savingColumns = useRef<Promise<unknown>>(Promise.resolve());
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -63,12 +77,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     if (storedEventPolling !== null) {
       setEventPollingState(storedEventPolling !== "false");
     }
+    try {
+      setVmColumnsState(parseVmColumns(JSON.parse(localStorage.getItem(VM_COLUMNS_KEY) ?? "null")) ?? DEFAULT_VM_COLUMNS);
+    } catch {
+      // Not readable: the default ones.
+    }
     setMounted(true);
   }, []);
 
-  // The user's Auto-Refresh setting, kept on the server. This provider is
+  // The user's Auto-Refresh setting and VM list columns, kept on the server. This provider is
   // mounted on the sign-in page already, where there is no user yet, and stays
-  // mounted when the sign-in moves on to the app -- so it is fetched on each
+  // mounted when the sign-in moves on to the app -- so they are fetched on each
   // page change until a signed-in user's answer came, and again after a sign-out.
   const pathname = usePathname();
   const settingsLoaded = useRef(false);
@@ -88,6 +107,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         const enabled = typeof data.autoRefresh === "boolean" ? data.autoRefresh : true;
         setEventPollingState(enabled);
         localStorage.setItem(EVENT_POLLING_KEY, String(enabled));
+        const columns = parseVmColumns(data.vmColumns);
+        setVmColumnsState(columns ?? DEFAULT_VM_COLUMNS);
+        rememberVmColumns(columns);
       })
       .catch(() => {});
     return () => {
@@ -157,6 +179,19 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }).catch(() => {});
   }
 
+  function setVmColumns(columns: VmColumn[] | null) {
+    setVmColumnsState(columns ?? DEFAULT_VM_COLUMNS);
+    rememberVmColumns(columns);
+    // One after the other: of several quick clicks the last one is kept.
+    savingColumns.current = savingColumns.current.then(() =>
+      fetch("/api/auth/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vmColumns: columns }),
+      }).catch(() => {}),
+    );
+  }
+
   // Prevent flash: don't render children until mounted
   // The inline script in layout.tsx handles the initial class
   if (!mounted) {
@@ -164,7 +199,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, sidebarView, setSidebarView, sidebarLayout, setSidebarLayout, searchMode, setSearchMode, eventPolling, setEventPolling }}>
+    <ThemeContext.Provider value={{ theme, setTheme, sidebarView, setSidebarView, sidebarLayout, setSidebarLayout, searchMode, setSearchMode, eventPolling, setEventPolling, vmColumns, setVmColumns }}>
       {children}
     </ThemeContext.Provider>
   );

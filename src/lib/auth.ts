@@ -10,6 +10,7 @@ import { seal, unseal } from "./secret-box";
 import { matchTotp, newRecoveryCodes, newTotpSecret, normalizeRecoveryCode } from "./totp";
 import { readTwoFactorPolicy, twoFactorRequiredFor } from "./twofactor-policy";
 import { ssoActive } from "./sso-config";
+import type { VmColumn } from "./vm-columns";
 
 const DATA_DIR = process.env.DATA_DIR || "/app/data";
 const USERS_FILE = path.join(DATA_DIR, "users.json");
@@ -32,6 +33,8 @@ export function validatePassword(password: string, username?: string): string | 
 
 export interface UserSettings {
   autoRefresh?: boolean;
+  /** The VM list's columns this user shows, absent for the default ones. */
+  vmColumns?: VmColumn[];
 }
 
 export interface StoredUser {

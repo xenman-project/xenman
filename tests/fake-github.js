@@ -8,6 +8,8 @@
 // <dir>/releases.json          what GET /repos/test/releases answers (read on each request)
 // <dir>/assets/<name>          the files; /dl/<name> redirects to /assets/<name>
 // <dir>/evil                   if present, /dl/ redirects to "localhost" instead
+// <dir>/tools.json             what GET /tools answers, as it is: the VM Tools version
+// <dir>/tools-evil             if present, /tools redirects to another host instead
 // <dir>/requests.log, proxy.log  what was asked
 
 "use strict";
@@ -33,6 +35,15 @@ const server = https.createServer(
     const releases = () => JSON.parse(fs.readFileSync(path.join(dir, "releases.json"), "utf-8"));
 
     if (url.pathname === "/repos/test/releases") return json(200, releases());
+    if (url.pathname === "/tools") {
+      if (fs.existsSync(path.join(dir, "tools-evil"))) {
+        res.writeHead(302, { Location: `https://127.0.0.1:${port}/tools-elsewhere` });
+        return res.end();
+      }
+      if (!fs.existsSync(path.join(dir, "tools.json"))) return json(404, {});
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(fs.readFileSync(path.join(dir, "tools.json")));
+    }
     let m = /^\/repos\/test\/releases\/tags\/(.+)$/.exec(url.pathname);
     if (m) {
       const r = releases().find((x) => x.tag_name === decodeURIComponent(m[1]));

@@ -14,6 +14,7 @@ const DATA_DIR = process.env.DATA_DIR || "/app/data";
 const SETTINGS_FILE = path.join(DATA_DIR, "release-updates.json");
 // Written by root; read here.
 const CHECK_FILE = path.join(DATA_DIR, "updates", "release-check.json");
+const VM_TOOLS_FILE = path.join(DATA_DIR, "updates", "vm-tools.json");
 
 export const CHANNELS = ["stable", "beta", "development"] as const;
 export type Channel = (typeof CHANNELS)[number];
@@ -145,6 +146,19 @@ export function readCheck(): ReleaseCheck | null {
   }
 }
 
+/**
+ * The newest VM Tools for Windows XenServer has published, as of the last look
+ * for releases. null: never found, or not on the appliance.
+ */
+export function publishedVmTools(): string | null {
+  try {
+    const { windows } = JSON.parse(fs.readFileSync(VM_TOOLS_FILE, "utf-8"));
+    return typeof windows === "string" && /^\d{1,5}(\.\d{1,5}){3}$/.test(windows) ? windows : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface ReleaseOffer {
   installed: string;
   settings: ReleaseSettings;
@@ -179,6 +193,16 @@ export function releaseRequest() {
 let started = false;
 
 /**
+ * Due when the last look is a day old. Also once after a start while the VM
+ * Tools version is not known: the look before an update may have been by a
+ * XenMan that did not ask for it yet.
+ */
+export function lookDue(last: string | undefined, toolsKnown: boolean, lookedSinceStart: boolean, now = Date.now()): boolean {
+  if (!last || !(now - Date.parse(last) < DAY_MS)) return true;
+  return !toolsKnown && !lookedSinceStart;
+}
+
+/**
  * Once a day, at a minute of its own: each appliance picks a random start, so
  * a fleet does not ask GitHub all at the same moment. Never across another
  * request or an application update; the next tick tries again.
@@ -186,12 +210,13 @@ let started = false;
 export function startReleaseChecker(): void {
   if (started || !updatesEnabled()) return;
   started = true;
+  let looked = false;
   const tick = () => {
     try {
       if (!readSettings().autoCheck || requestPending() || isInstalling()) return;
-      const last = readCheck()?.checkedAt;
-      if (last && Date.now() - Date.parse(last) < DAY_MS) return;
+      if (!lookDue(readCheck()?.checkedAt, publishedVmTools() !== null, looked)) return;
       submitRequest("release-check", "system");
+      looked = true;
     } catch (err) {
       console.error(`[release-check] ${err instanceof Error ? err.message : err}`);
     }

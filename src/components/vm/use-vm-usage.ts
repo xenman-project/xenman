@@ -14,6 +14,8 @@ export interface VmListData {
   missing: string[];
   /** By guest metrics ref, null until known. */
   tools: Record<string, GuestTools> | null;
+  /** The newest VM Tools for Windows XenServer has published, where that is known. */
+  published: string | null;
 }
 
 /**
@@ -25,7 +27,7 @@ export function useVmUsage(conn: HostConnection, xenHostRef?: string): VmListDat
   const address = conn.connectedVia || conn.host.address;
   const { port, useSsl } = conn.host;
   const sessionRef = conn.session?.sessionRef;
-  const [data, setData] = useState<VmListData>({ usage: {}, missing: [], tools: null });
+  const [data, setData] = useState<VmListData>({ usage: {}, missing: [], tools: null, published: null });
 
   useEffect(() => {
     if (!sessionRef) return;
@@ -71,7 +73,7 @@ export function useVmUsage(conn: HostConnection, xenHostRef?: string): VmListDat
       (json) => ({ usage: json.usage, missing: json.missing }),
       { usage: {}, missing: [] },
     );
-    const stopTools = poll(TOOLS_MS, { action: "vm_tools" }, (json) => ({ tools: json.tools }), {});
+    const stopTools = poll(TOOLS_MS, { action: "vm_tools" }, (json) => ({ tools: json.tools, published: json.published }), {});
     return () => {
       stopped = true;
       stopUsage();

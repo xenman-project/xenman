@@ -53,6 +53,8 @@ export interface GuestTools {
   drivers: boolean;
   /** From the guest's own word on its system, null when it gave none. */
   windows: boolean | null;
+  /** The system as the guest names it. */
+  os: string | null;
 }
 
 /** VM_guest_metrics records, by their ref. */
@@ -72,9 +74,28 @@ export function guestToolsOf(records: Record<string, Record<string, unknown>>): 
               : null,
           drivers: gm.PV_drivers_detected === true,
           windows: system ? /windows/i.test(system) : null,
+          // Windows adds its directory and disk: "Windows 11 Enterprise|C:\Windows|...".
+          os: String(os.name ?? "").split("|")[0].trim() || null,
         },
       ];
     }),
+  );
+}
+
+/**
+ * A system's name short enough for a column: "Server 2022" of "Microsoft Windows
+ * Server 2022 Standard", "Debian 13" of "Debian GNU/Linux 13 (trixie)".
+ */
+export function shortOs(os: string): string {
+  const windows = /^(?:Microsoft\s+)?Windows\s+(Server\s+)?(\d+(?:\.\d+)?(?:\s+R2)?)\b/i.exec(os);
+  if (windows) return `${windows[1] ? "Server" : "Windows"} ${windows[2]}`;
+  return (
+    os
+      .replace(/\s*\([^)]*\)\s*$/, "")
+      .replace(/^Red Hat Enterprise Linux\b/i, "Red Hat")
+      .replace(/\s+(?:GNU\/Linux|release|LTS)\b/gi, "")
+      .replace(/\b(\d+\.\d+)\.\d+/, "$1")
+      .trim() || os
   );
 }
 
@@ -99,4 +120,25 @@ export function newestTools(tools: { version: string | null; windows: boolean }[
       .filter((t) => t.windows === windows)
       .reduce<string | null>((best, t) => (t.version && (!best || compareToolsVersions(t.version, best) > 0) ? t.version : best), null);
   return { windows: newest(true), other: newest(false) };
+}
+
+/**
+ * What a VM's Tools are older than, or null. For Windows that is the version
+ * XenServer has published, where it is known; for the others, and without it,
+ * the newest in the pool. Against the published one the first three numbers
+ * count: the fourth is another one for the package than for its parts.
+ */
+export function olderTools(
+  version: string | null,
+  windows: boolean,
+  inPool: { windows: string | null; other: string | null },
+  published: string | null,
+): { than: string; published: boolean } | null {
+  if (!version) return null;
+  const best = windows ? inPool.windows : inPool.other;
+  const release = (v: string) => v.split(".").slice(0, 3).join(".");
+  if (windows && published && (!best || compareToolsVersions(release(published), release(best)) >= 0)) {
+    return compareToolsVersions(release(version), release(published)) < 0 ? { than: published, published: true } : null;
+  }
+  return best && compareToolsVersions(version, best) < 0 ? { than: best, published: false } : null;
 }

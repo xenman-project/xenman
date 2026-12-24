@@ -110,6 +110,7 @@ import {
 } from "@/lib/xen-client";
 import type { XenRawEvent } from "@/lib/xen-client";
 import { guestToolsOf, latestVmUsage } from "@/lib/vm-usage";
+import { publishedVmTools } from "@/lib/release-channel";
 import { fetchRrdCached, isRrdPeriod, perfCharts, poolCharts, type SourceRequest } from "@/lib/xen-rrd";
 import { SOURCE_RE } from "@/lib/perf-sources";
 import {
@@ -1688,7 +1689,7 @@ async function dispatch(request: NextRequest) {
       case "vm_tools": {
         // The VM list's VM Tools column: one call for the whole pool.
         const records = await xenApiCall<Record<string, Record<string, unknown>>>(host, port, useSsl, "VM_guest_metrics.get_all_records", [sessionRef]);
-        return NextResponse.json({ tools: guestToolsOf(records) });
+        return NextResponse.json({ tools: guestToolsOf(records), published: publishedVmTools() });
       }
 
       case "rrd_sources": {
