@@ -98,10 +98,10 @@ export interface CopyRecords {
   pool: Rec;
 }
 
-function smOf(r: CopyRecords, srType: string): Rec | null {
+export function smOf(r: Pick<CopyRecords, "sms">, srType: string): Rec | null {
   return Object.values(r.sms).find((sm) => str(sm.type) === srType) ?? null;
 }
-const smCan = (sm: Rec | null, capability: string) => list(sm?.capabilities).includes(capability);
+export const smCan = (sm: Rec | null, capability: string) => list(sm?.capabilities).includes(capability);
 
 /** The VM's disks: VBDs of type Disk with a VDI, as CopyVMDialog collects them. */
 function disksOf(r: CopyRecords): Rec[] {
@@ -126,13 +126,13 @@ function anyDiskFastClonable(r: CopyRecords): boolean {
 const hasAtLeastOneDisk = (r: CopyRecords) => list(r.vm.VBDs).some((ref) => str(r.vbds[ref]?.type) === "Disk");
 
 /** SR.SupportsVdiCreate: not an ISO library, not the memory SR, and its SM can VDI_CREATE. */
-function supportsVdiCreate(r: CopyRecords, sr: Rec): boolean {
+export function supportsVdiCreate(r: Pick<CopyRecords, "sms">, sr: Rec): boolean {
   if (str(sr.content_type) === "iso" || str(sr.type) === "tmpfs") return false;
   return smCan(smOf(r, str(sr.type)), "VDI_CREATE");
 }
 
 /** SR.Show: not a hidden GUI object, not the "local" CD SR or the memory SR. */
-function shown(sr: Rec): boolean {
+export function shown(sr: Rec): boolean {
   if (str(sr.name_label).startsWith(GUI_TEMP_PREFIX)) return false;
   if (str(sr.type) === "local" || str(sr.type) === "tmpfs") return false;
   const oc = (sr.other_config ?? {}) as Record<string, string>;
@@ -140,12 +140,12 @@ function shown(sr: Rec): boolean {
 }
 
 /** SR.IsDetached: no PBD currently attached. */
-function detached(r: CopyRecords, sr: Rec): boolean {
+export function detached(r: Pick<CopyRecords, "pbds">, sr: Rec): boolean {
   return !list(sr.PBDs).some((ref) => r.pbds[ref]?.currently_attached === true);
 }
 
 /** SR.CanFitDisks: the reason the disks do not fit, or null. */
-function cannotFit(r: CopyRecords, sr: Rec, disks: Rec[]): string | null {
+export function cannotFit(r: Pick<CopyRecords, "sms">, sr: Rec, disks: Rec[]): string | null {
   const sm = smOf(r, str(sr.type));
   if (!smCan(sm, "LARGE_VDI") && disks.some((d) => num(d.virtual_size) > DISK_MAX_SIZE)) {
     return `You cannot create a disk greater than ${diskSize(DISK_MAX_SIZE).replace(/\.\d+/, "")} on this SR.`;

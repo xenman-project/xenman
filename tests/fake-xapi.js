@@ -762,14 +762,51 @@ function copyState() {
       "OpaqueRef:cvbd-3cd": { VM: "OpaqueRef:vm-3", VDI: "OpaqueRef:NULL", type: "CD" },
     },
   };
+  if (flag("move-model")) moveState(st.cp, sr);
   return st.cp;
+}
+// move-model (with copy-model): disks to move to another SR. web-01 (vm-1,
+// running on xs-01) has "web data" on the NFS SR and one disk for each reason
+// a disk cannot be moved; "old" (vm-3) keeps its disk on xs-01's local SR.
+// Beside the copy SRs: iSCSI-02 (seen by both hosts), one only xs-02 sees, and
+// one whose SM cannot mirror. move-unlicensed, move-busy, move-fails.
+function moveState(c, sr) {
+  const G = GiB_;
+  Object.assign(c.srs, {
+    "OpaqueRef:sr-iscsi2": sr("iSCSI-02", "lvmoiscsi", 4096 * G, 2867 * G, { shared: true, PBDs: ["OpaqueRef:pbd-is1", "OpaqueRef:pbd-is2"] }),
+    "OpaqueRef:sr-h2only": sr("iSCSI-xs-02", "lvmoiscsi", 1024 * G, 0, { shared: true, PBDs: ["OpaqueRef:pbd-h2o"] }),
+    "OpaqueRef:sr-local2": sr("Local storage 2", "ext", 500 * G, 0, { PBDs: ["OpaqueRef:pbd-local2"] }),
+    "OpaqueRef:sr-smb": sr("SMB-Storage", "smb", 1024 * G, 0, { shared: true, PBDs: ["OpaqueRef:pbd-smb"] }),
+  });
+  const pbd = (host, SR) => ({ host, SR, currently_attached: true });
+  Object.assign(c.pbds, {
+    "OpaqueRef:pbd-is1": pbd(H1, "OpaqueRef:sr-iscsi2"), "OpaqueRef:pbd-is2": pbd(H2, "OpaqueRef:sr-iscsi2"),
+    "OpaqueRef:pbd-h2o": pbd(H2, "OpaqueRef:sr-h2only"), "OpaqueRef:pbd-local2": pbd(H2, "OpaqueRef:sr-local2"), "OpaqueRef:pbd-smb": pbd(H1, "OpaqueRef:sr-smb"),
+  });
+  const disk = (id, name, SR, extra = {}, vms = ["OpaqueRef:vm-1"]) => {
+    c.vdis["OpaqueRef:mvdi-" + id] = { uuid: "mvdi-" + id, name_label: name, SR, type: "user", virtual_size: String(40 * G), physical_utilisation: String(12 * G), cbt_enabled: false, is_a_snapshot: false, current_operations: {}, ...extra };
+    vms.forEach((VM, i) => (c.vbds["OpaqueRef:mvbd-" + id + (i || "")] = { VM, VDI: "OpaqueRef:mvdi-" + id, type: "Disk", device: "xvd" + "abcdefghij"[c.mn = (c.mn ?? -1) + 1], mode: "RW", currently_attached: VM !== "OpaqueRef:vm-3" }));
+  };
+  disk("web", "web data", "OpaqueRef:sr-nfs");
+  disk("cbt", "with CBT", "OpaqueRef:sr-nfs", { cbt_enabled: true });
+  disk("snap", "a snapshot", "OpaqueRef:sr-nfs", { is_a_snapshot: true });
+  disk("ha", "HA statefile", "OpaqueRef:sr-nfs", { type: "ha_statefile" });
+  disk("dr", "DR metadata", "OpaqueRef:sr-nfs", { type: "metadata" });
+  disk("smb", "on SMB", "OpaqueRef:sr-smb");
+  disk("both", "shared by two", "OpaqueRef:sr-nfs", {}, ["OpaqueRef:vm-1", "OpaqueRef:vm-2"]);
 }
 const SNAP = "OpaqueRef:snap-3";
 function copySms() {
-  const lvm = ["VDI_CREATE", "VDI_DELETE", "VDI_SNAPSHOT", ...(flag("copy-no-fastclone") ? [] : ["VDI_CLONE"])];
+  const mirror = flag("move-model") ? ["VDI_MIRROR"] : [];
+  const lvm = ["VDI_CREATE", "VDI_DELETE", "VDI_SNAPSHOT", ...(flag("copy-no-fastclone") ? [] : ["VDI_CLONE"]), ...mirror];
   return {
+    ...(flag("move-model") ? {
+      "OpaqueRef:sm-iscsi": { type: "lvmoiscsi", capabilities: lvm },
+      "OpaqueRef:sm-ext": { type: "ext", capabilities: lvm },
+      "OpaqueRef:sm-smb": { type: "smb", capabilities: ["VDI_CREATE", "VDI_DELETE", "VDI_SNAPSHOT"] },
+    } : {}),
     "OpaqueRef:sm-lvm": { type: "lvm", capabilities: lvm },
-    "OpaqueRef:sm-nfs": { type: "nfs", capabilities: ["VDI_CREATE", "VDI_DELETE", "VDI_CLONE", "VDI_SNAPSHOT", "THIN_PROVISIONING"] },
+    "OpaqueRef:sm-nfs": { type: "nfs", capabilities: ["VDI_CREATE", "VDI_DELETE", "VDI_CLONE", "VDI_SNAPSHOT", "THIN_PROVISIONING", ...mirror] },
     "OpaqueRef:sm-iso": { type: "iso", capabilities: ["VDI_INTRODUCE"] },
     "OpaqueRef:sm-hba": { type: "rawhba", capabilities: ["VDI_CREATE"] },
   };
@@ -792,7 +829,7 @@ function copyVmRecord(ref) {
     };
   } else return undefined;
   if (c.template[ref]) Object.assign(rec, { is_a_template: true, allowed_operations: ["clone", "copy", "export", "destroy"] });
-  rec.current_operations = {};
+  rec.current_operations = flag("move-busy") ? { "OpaqueRef:task-x": "snapshot" } : {};
   rec.name_description = c.desc[ref] ?? rec.name_description ?? (ref === "OpaqueRef:vm-3" ? "An old VM" : "");
   rec.other_config = { ...(rec.other_config || {}), ...(c.oc[ref] || {}) };
   return rec;
@@ -834,6 +871,29 @@ function copyModel(method, p) {
     case "SR.get_all_records": return c.srs;
     case "PBD.get_all_records": return c.pbds;
     case "SM.get_all_records": return copySms();
+    case "host.get_all_records": {
+      if (!flag("move-model")) return undefined;
+      inCopyModel = true;
+      let base;
+      try { base = rpc(method, p); } finally { inCopyModel = false; }
+      const lp = { restrict_storage_xen_motion: flag("move-unlicensed") ? "true" : "false" };
+      return Object.fromEntries(Object.entries(base).map(([r, h]) => [r, { ...h, license_params: { ...(h.license_params ?? {}), ...lp } }]));
+    }
+    case "host_metrics.get_all_records": return flag("move-model") && !flag("memory-model") ? {} : undefined;
+    case "Async.VDI.pool_migrate": {
+      const vdi = c.vdis[ref], to = c.srs[p[2]];
+      if (!vdi || !to) fail("HANDLE_INVALID", vdi ? "SR" : "VDI", vdi ? p[2] : ref);
+      log(`vdi_migrate ${vdi.name_label} to ${to.name_label} options=${JSON.stringify(p[3])}`);
+      return onceTask(3, () => {
+        if (flag("move-fails")) fail("SR_BACKEND_FAILURE_44", "", "There is insufficient space", "");
+        // The moved disk is a new VDI, the old one is gone.
+        const made = `${ref}-m${++c.n}`;
+        c.vdis[made] = { ...vdi, SR: p[2] };
+        delete c.vdis[ref];
+        for (const b of Object.values(c.vbds)) if (b.VDI === ref) b.VDI = made;
+        return made;
+      });
+    }
     case "pool.get_all_records": {
       let base = {};
       inCopyModel = true;

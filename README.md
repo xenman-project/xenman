@@ -10,7 +10,7 @@ Many workflows follow XenCenter's, with its checks and texts, so XenMan feels fa
 
 - **Pools & hosts** — several pools at once, maintenance mode, a new pool coordinator, add and remove servers, control domain memory, certificate pinning
 - **Multi-site** — pools at other sites behind NAT or a firewall's virtual IP: each host at an address of its own, or one address with a port per host, so consoles and performance graphs work there too ([details](#pools-at-other-sites-hosts-behind-nat))
-- **VMs** — create, import (XVA), start/stop, migrate, copy (fast clone or full copy), delete; templates from VMs and snapshots; edit CPU, memory, disks, network and boot settings; virtual GPUs per VM
+- **VMs** — create, import (XVA), start/stop, migrate, copy (fast clone or full copy), delete; move disks to another SR; templates from VMs and snapshots; edit CPU, memory, disks, network and boot settings; virtual GPUs per VM
 - **Console** — VNC in the browser with keyboard macros and clipboard paste; RDP file download
 - **Memory, storage, networking** — XenCenter-style Memory tab with dynamic memory editing; SRs (create, with iSCSI targets scanned for IQNs and LUNs; repair, detach, forget, destroy, set as default, reclaim space) and disks; networks, bonds, VLANs and the management interface
 - **GPU** — physical GPUs and vGPUs, placement policy and allowed vGPU types, vGPUs assigned to VMs
@@ -24,7 +24,7 @@ Many workflows follow XenCenter's, with its checks and texts, so XenMan feels fa
 
 ## Is it production-ready?
 Yes, the core functionality of XenMan has been actively running and tested in a real production environment for over 8 months now. While we continuously push new features, the foundation is stable.
-However, please note that XenMan focuses on everyday pool and VM administration. Specialized enterprise tasks like HA configuration, thin-provisioned GFS2 storage (and the pool clustering it needs), OVF imports, cross-pool storage migration, vApps, disaster recovery, Active Directory integration, Server Status Reports, or Rolling Pool Upgrades are not yet included. For these specific edge cases, you should keep the standard XenCenter client at hand.
+However, please note that XenMan focuses on everyday pool and VM administration. Specialized enterprise tasks like HA configuration, thin-provisioned GFS2 storage (and the pool clustering it needs), OVF imports, cross-pool storage migration, vApps, disaster recovery, Active Directory integration, or Server Status Reports are not yet included. For these specific edge cases, you should keep the standard XenCenter client at hand. Rolling Pool Upgrades are available from 1.0.9 as an experimental feature.
 
 ## Screenshots
 
@@ -117,7 +117,7 @@ Import it with `xe vm-import filename=xenman-appliance-<tag>.xva` or in XenCente
 
 Updates come in three kinds:
 
-- **XenMan** — by hand: a signed `.xenup` package from the [releases](https://github.com/xenman-project/xenman/releases), uploaded under Settings → Appliance. The appliance checks the signature against the release key it was built with.
+- **XenMan** — online under Settings → Appliance (from 1.0.9), or by hand: a signed `.xenup` package from the [releases](https://github.com/xenman-project/xenman/releases), uploaded there. The appliance checks the signature against the release key it was built with.
 - **Debian security updates** — installed by `unattended-upgrades` in a maintenance window you set.
 - **Debian or Node.js major versions** — a new appliance; the data directory is copied across.
 

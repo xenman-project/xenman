@@ -63,6 +63,7 @@ import {
   Terminal,
   Trash2,
   Download,
+  ArrowRightLeft,
   Loader2,
   Camera,
   RotateCw,
@@ -80,10 +81,12 @@ import { formatUptime, parseXenTimestamp } from "@/lib/xen-time";
 import { openVmConsole } from "@/lib/open-vm-console";
 import { VmSettingsDialog } from "@/components/vm-settings-dialog";
 import { MemoryTab } from "@/components/memory/memory-tab";
+import { MoveDiskDialog } from "@/components/vm/move-disk-dialog";
 import { ConvertToTemplateDialog, CopyVmDialog, SnapshotTemplateDialog } from "@/components/vm/copy-vm-dialog";
 import { VmGpuTab } from "@/components/vm/vm-gpu-tab";
 import { VmSnapshotSchedule } from "@/components/pool/snapshot-schedules-tab";
 import { useDates } from "@/context/date-format-context";
+import { useTask } from "@/context/task-context";
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -115,6 +118,8 @@ interface VmDisk {
     virtualSize: number;
     physicalUtilisation: number;
     type: string;
+    /** Why it cannot be moved to another SR, null when it can. */
+    moveBlocked: string | null;
   } | null;
   sr: {
     ref: string;
@@ -265,6 +270,18 @@ function VmDetailView({ hostId, vmRef }: { hostId: string; vmRef: string }) {
       .catch(() => setDisks([]))
       .finally(() => setDisksLoading(false));
   }, [vmRef, disksLoaded, conn]);
+
+  // A disk of this VM on its way to another SR. Moved, it is a new VDI: the
+  // list is read again when the last one has ended.
+  const { tasks } = useTask();
+  const [moveDisk, setMoveDisk] = React.useState<{ ref: string; name: string } | null>(null);
+  const moving = tasks.find((t) => t.type === "vdi_move" && t.status === "pending" && t.meta?.vmRef === vmRef);
+  const movingDisk = moving !== undefined;
+  const wasMoving = React.useRef(false);
+  React.useEffect(() => {
+    if (wasMoving.current && !movingDisk) setDisksLoaded(null);
+    wasMoving.current = movingDisk;
+  }, [movingDisk]);
 
   React.useEffect(() => {
     if (nicsLoaded === vmRef) return;
@@ -1206,7 +1223,22 @@ function VmDetailView({ hostId, vmRef }: { hostId: string; vmRef: string }) {
                             )}
                           </TableCell>
                           {canAct && (
-                            <TableCell className="text-right">
+                            <TableCell className="whitespace-nowrap text-right">
+                              {disk.vdi && disk.vbd.type === "Disk" && (
+                                // The span carries the reason: a disabled button shows no tooltip.
+                                <span title={disk.vdi.moveBlocked ?? (movingDisk ? "A disk of this VM is being moved" : "Move Virtual Disk")}>
+                                  <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    className="h-7 w-7 text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+                                    aria-label={`Move ${disk.vdi.nameLabel || disk.vbd.device}`}
+                                    disabled={disk.vdi.moveBlocked !== null || movingDisk}
+                                    onClick={() => setMoveDisk({ ref: disk.vdi!.ref, name: disk.vdi!.nameLabel || `disk-${disk.vbd.device}` })}
+                                  >
+                                    {moving?.meta?.vdiRef === disk.vdi.ref ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowRightLeft className="h-3.5 w-3.5" />}
+                                  </Button>
+                                </span>
+                              )}
                               {disk.vdi && disk.vbd.type === "Disk" && (
                                 <Button
                                   size="icon"
@@ -1742,6 +1774,9 @@ function VmDetailView({ hostId, vmRef }: { hostId: string; vmRef: string }) {
 
       {copyOpen && (
         <CopyVmDialog conn={conn} hostId={hostId!} vmRef={vmRef!} vmName={vm.nameLabel} onClose={() => setCopyOpen(false)} />
+      )}
+      {moveDisk && (
+        <MoveDiskDialog conn={conn} hostId={hostId!} vmRef={vmRef!} vdiRef={moveDisk.ref} diskName={moveDisk.name} onClose={() => setMoveDisk(null)} />
       )}
       {convertOpen && (
         <ConvertToTemplateDialog

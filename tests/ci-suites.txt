@@ -30,6 +30,7 @@ tasks
 totp
 version
 vm-copy
+vdi-move
 vm-gpu
 vm-import
 vmss

@@ -135,6 +135,7 @@ import { getMgmtJob, runningMgmtJob, startManagementChange } from "@/lib/network
 import { buildGpuOverview } from "@/lib/xen-gpu";
 import { buildMemoryOverview } from "@/lib/xen-memory";
 import { busyVm, getVmMemoryJob, needsReboot, startVmMemoryChange, valuesProblem } from "@/lib/vm-memory-job";
+import { buildMovePlan, diskBlockedReason, isDiskOf, loadMoveRecords, moveBlockedReason, startMove } from "@/lib/vdi-move";
 import { buildCopyPlan, convertBlockedReason, convertToTemplate, copyBlockedReason, loadCopyRecords, startCopy, uniqueName } from "@/lib/vm-copy";
 import { finishImport, ImportRefused, importTargets, loadImportRecords } from "@/lib/vm-import";
 import { applyVmGpus, buildVmGpuPage, changeProblem, loadVmGpuRecords } from "@/lib/vm-gpu";
@@ -883,7 +884,7 @@ const READ_ONLY_ACTIONS = new Set([
   "vm_templates", "vm_get_boot_params", "vm_get_platform",
   "pool_networks", "task_status", "tasks_list", "network_job_status", "gpu_overview", "memory_overview", "vm_memory_job_status", "host_dom0_job_status", "pool_member_job_status", "license_overview",
   "vm_export_status", "vm_snapshots", "vm_guest_metrics", "pool_wlb_status", "host_networking",
-  "vm_copy_check", "vm_snapshot_to_template_check", "vm_import_targets", "vm_gpu", "sr_states", "host_maintenance_job_status", "pool_coordinator_options",
+  "vm_copy_check", "vdi_move_check", "vm_snapshot_to_template_check", "vm_import_targets", "vm_gpu", "sr_states", "host_maintenance_job_status", "pool_coordinator_options",
   "pvs_overview", "pvs_vm_status", "vmss_overview", "perfmon_get", "alert_mail_get",
   "event_register", "event_poll", "event_poll_multi", "alerts_fetch", "rrd", "rrd_sources", "vm_usage", "vm_tools",
 ]);
@@ -2818,10 +2819,12 @@ async function dispatch(request: NextRequest) {
       }
 
       case "vm_disks": {
-        const [vbdRaw, vdiRaw, srRaw] = await Promise.all([
+        const [vbdRaw, vdiRaw, srRaw, smRaw] = await Promise.all([
           getAllVBDRecords(host, port, useSsl, sessionRef),
           getAllVDIRecords(host, port, useSsl, sessionRef),
           getAllSRRecords(host, port, useSsl, sessionRef),
+          // Only for whether a disk can be moved: the list does without.
+          xenApiCall<Record<string, Record<string, unknown>>>(host, port, useSsl, "SM.get_all_records", [sessionRef]).catch(() => null),
         ]);
 
         const allVbds = parseVBDRecords(vbdRaw);
@@ -2853,6 +2856,7 @@ async function dispatch(request: NextRequest) {
                     virtualSize: vdi.virtualSize,
                     physicalUtilisation: vdi.physicalUtilisation,
                     type: vdi.type,
+                    moveBlocked: smRaw ? diskBlockedReason({ vdis: vdiRaw, vbds: vbdRaw, srs: srRaw, sms: smRaw }, vdi.ref) : null,
                   }
                 : null,
               sr: sr
@@ -3298,6 +3302,27 @@ async function dispatch(request: NextRequest) {
         }
         const taskRef = await startCopy({ address: host, port, useSsl, sessionRef }, vmRef, { mode, name, description, srRef });
         return NextResponse.json({ taskRef });
+      }
+
+      case "vdi_move_check":
+      case "vdi_move": {
+        // XenCenter's Move Virtual Disk (lib/vdi-move.ts): VDI.pool_migrate to another SR.
+        const vdiRef = body.vdiRef;
+        if (!isXenRef(vmRef) || !isXenRef(vdiRef)) return NextResponse.json({ error: "No virtual disk given" }, { status: 400 });
+        const call = <T,>(method: string, params: unknown[]) => xenApiCall<T>(host, port, useSsl, method, [sessionRef, ...params]);
+        const records = await loadMoveRecords(call, vmRef);
+        if (!records.vdis[vdiRef] || !isDiskOf(records, vmRef, vdiRef)) {
+          return NextResponse.json({ error: "This is not a disk of the VM" }, { status: 404 });
+        }
+        const blocked = moveBlockedReason(records, vdiRef);
+        const plan = buildMovePlan(records, vdiRef);
+        rememberRefNames([{ ref: vdiRef, nameLabel: plan.disk }]);
+        if (action === "vdi_move_check") return NextResponse.json({ blocked, plan });
+        if (blocked) return NextResponse.json({ error: blocked }, { status: 409 });
+        const sr = plan.srs.find((s) => s.ref === body.srRef);
+        if (!sr) return NextResponse.json({ error: "Choose a storage repository" }, { status: 400 });
+        if (!sr.enabled) return NextResponse.json({ error: `${sr.name}: ${sr.description}` }, { status: 409 });
+        return NextResponse.json({ taskRef: await startMove(call, vdiRef, sr.ref) });
       }
 
       case "sr_states": {
@@ -4088,6 +4113,10 @@ function auditDetail(f: XenActionFields): string | undefined {
   if (f.action === "vm_copy") {
     parts.push(f.mode === "copy" ? `full copy to ${describeRef("SR", typeof f.srRef === "string" ? f.srRef : undefined) ?? String(f.srRef)}` : "fast clone");
   }
+  if (f.action === "vdi_move") {
+    const ref = (v: unknown) => (typeof v === "string" ? v : undefined);
+    parts.push(`${describeRef("disk", ref(f.vdiRef)) ?? String(f.vdiRef)} to ${describeRef("SR", ref(f.srRef)) ?? String(f.srRef)}`);
+  }
   if (f.action === "vm_snapshot_to_template" && typeof f.snapshotRef === "string") {
     parts.push(`snapshot=${describeRef("VM", f.snapshotRef) ?? f.snapshotRef}`);
   }
@@ -4160,6 +4189,7 @@ const TRACKED_ACTIONS: Record<string, { operation: (f: Fields) => string; object
   vm_create: { operation: () => "Create VM", object: (f) => ({ class: "VM", name: str(f.nameLabel) ?? str(f.name) }) },
   vm_create_wizard: { operation: () => "Create VM", object: (f) => ({ class: "VM", name: str(f.nameLabel) ?? str(f.name) }) },
   vm_copy: { operation: () => "Copy", object: (f) => vmObj(f) },
+  vdi_move: { operation: () => "Move disk", object: (f) => vmObj(f) },
   vm_snapshot_create: { operation: () => "Take snapshot", object: (f) => vmObj(f) },
   vm_snapshot_revert: { operation: () => "Revert to snapshot", object: (f) => vmObj(f) },
   vm_snapshot_to_template: { operation: () => "Save as template", object: (f) => vmObj(f, f.snapshotRef) },

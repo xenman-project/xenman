@@ -95,6 +95,8 @@ function operationOf(name: string): { label: string; vm: boolean } | null {
     const op = VM_OPERATIONS[n.slice(3)];
     return op ? { label: op, vm: true } : null;
   }
+  // The VM is the one whose operation it is (current_operations).
+  if (n === "VDI.pool_migrate") return { label: "Move disk", vm: true };
   const op = HOST_OPERATIONS[n];
   return op ? { label: op, vm: false } : null;
 }
