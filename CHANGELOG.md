@@ -20,6 +20,7 @@ CPU and memory load, uptime and VM Tools version of every VM at a glance.
 - **Online updates for the appliance** – new XenMan releases are found on GitHub and installed with one click, in a Stable, Beta or Development channel.
 - **Trusted certificates** – the appliance can trust the certificate authority of a firewall that inspects HTTPS.
 - **VM list** – current CPU and memory load, uptime and VM Tools version of each VM, with search, host filter, sorting, and console and power buttons in every row. Shift selects several VMs at once.
+- **Several authenticator apps** – each user can add and remove their own 2FA apps under Settings > Account, also for a new or lost phone.
 
 ### Security
 - **Code scanning findings** – 2FA recovery codes drawn evenly, and address checks in the settings that no longer slow down on crafted input.

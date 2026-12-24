@@ -135,6 +135,64 @@ $NODE -e 'const f="'$D'/users.json",fs=require("fs");const l=JSON.parse(fs.readF
 check "a new password through the mailed link leaves it on" "200 true"   "$(curl -s -o $BODY -w '%{http_code}' -X POST $B/api/auth/reset-password $J -d "{\"token\":\"$(printf 't%.0s' $(seq 64))\",\"password\":\"Cobalt-Test-5353\"}") $($NODE -pe 'Boolean(require("'$D'/users.json").find(u=>u.username==="admin").totp)')"
 check "  and the code is still asked at sign-in" "200 true" "$(login $A admin Cobalt-Test-5353) $(field d.totpRequired < $BODY)"
 
+echo "=== several apps ==="
+PW2='"password":"Maple-Root-0001"'
+apps() { req $O GET /api/auth/totp >/dev/null; field 'd.apps.map(a=>a.name).join(",")+" "+d.recoveryLeft' < $BODY; }
+appid() { req $O GET /api/auth/totp >/dev/null; field 'd.apps.find(a=>a.name==="'"$1"'").id' < $BODY; }
+key() { field 'd.secret.replace(/ /g,"")' < $BODY; }
+op1json() { $NODE -pe 'const u=JSON.parse(require("fs").readFileSync("'$D'/users.json")).find(u=>u.username==="op1"); '"$1"; }
+# add <recovery code> <name>: one more app, the proof a recovery code; its key in KEY
+add() { req $O POST /api/auth/totp "{\"action\":\"start\",$PW2,\"code\":\"$1\"}" >/dev/null; KEY=$(key); req $O POST /api/auth/totp "{\"action\":\"confirm\",\"code\":\"$(code $KEY)\",\"name\":\"$2\"}"; }
+login $O op1 Maple-Root-0001 >/dev/null
+req $O POST /api/auth/totp '{"action":"start"}' >/dev/null; K1=$(key)
+req $O POST /api/auth/totp "{\"action\":\"confirm\",\"code\":\"$(code $K1)\",\"name\":\"Phone\"}" >/dev/null
+R=($(field 'd.recoveryCodes.join(" ")' < $BODY))
+check "the first app, by its name" "Phone 10" "$(apps)"
+# As set up by a version that knew one app only.
+$NODE -e 'const f="'$D'/users.json",fs=require("fs");const l=JSON.parse(fs.readFileSync(f));const u=l.find(u=>u.username==="op1");delete u.totp.id;delete u.totp.name;fs.writeFileSync(f,JSON.stringify(l,null,2))'
+check "one set up before there were several: listed" "Authenticator app 10" "$(apps)"
+check "one more takes the password" 400 "$(req $O POST /api/auth/totp "{\"action\":\"start\",\"code\":\"$(code $K1 1)\"}")"
+check "  a wrong one uses up no recovery code" "400 Authenticator app 10" "$(req $O POST /api/auth/totp "{\"action\":\"start\",\"password\":\"nope\",\"code\":\"${R[0]}\"}") $(apps)"
+check "  and a code that is right" "400 undefined" "$(req $O POST /api/auth/totp "{\"action\":\"start\",$PW2,\"code\":\"000000\"}") $(field 'String(d.secret)' < $BODY)"
+check "password and app code: the key of the next one" "200 true" "$(req $O POST /api/auth/totp "{\"action\":\"start\",$PW2,\"code\":\"$(code $K1 1)\"}") $(field 'd.qrSvg.startsWith("<svg")' < $BODY)"
+K2=$(key)
+check "  not there before its code confirms it" "Authenticator app 10" "$(apps)"
+check "  confirmed: two apps, no new recovery codes" "200 undefined" "$(req $O POST /api/auth/totp "{\"action\":\"confirm\",\"code\":\"$(code $K2)\",\"name\":\"  Tablet \"}") $(field 'String(d.recoveryCodes)' < $BODY)"
+check "  the old recovery codes stay" "Authenticator app,Tablet 10" "$(apps)"
+check "users.json: both keys sealed, the second inside the first's field" "true true false" \
+  "$(op1json '[u.totp.secret.startsWith("enc"), u.totp.more[0].secret.startsWith("enc"), JSON.stringify(u).includes("'$K1'")||JSON.stringify(u).includes("'$K2'")].join(" ")')"
+check "the user list says on, and nothing more" "true undefined" "$(login $A admin Cobalt-Test-5353 >/dev/null; req $A POST /api/auth/login/totp "{\"code\":\"$(code $SECRET 1)\"}" >/dev/null; req $A GET /api/auth/users >/dev/null; field 'const u=(d.users||d).find(u=>u.username==="op1"); u.totpEnabled+" "+u.totp' < $BODY)"
+sleep 31
+C2=$(code $K2 1)
+check "the second app signs in" 200 "$(login $O op1 Maple-Root-0001 >/dev/null; req $O POST /api/auth/login/totp "{\"code\":\"$C2\"}")"
+check "  its code is good once" 401 "$(login $O op1 Maple-Root-0001 >/dev/null; req $O POST /api/auth/login/totp "{\"code\":\"$C2\"}")"
+check "the first one too" 200 "$(req $O POST /api/auth/login/totp "{\"code\":\"$(code $K1 1)\"}")"
+check "removing one takes the password" "400 Authenticator app,Tablet 10" "$(req $O POST /api/auth/totp "{\"action\":\"remove\",\"id\":\"first\",\"code\":\"${R[0]}\"}") $(apps)"
+check "one that is not there" 409 "$(req $O POST /api/auth/totp "{\"action\":\"remove\",\"id\":\"x\",$PW2,\"code\":\"${R[0]}\"}")"
+check "the first one removed, with a recovery code" "200 Tablet 9" "$(req $O POST /api/auth/totp "{\"action\":\"remove\",\"id\":\"first\",$PW2,\"code\":\"${R[0]}\"}") $(apps)"
+sleep 31
+check "  its codes stop working" 401 "$(login $O op1 Maple-Root-0001 >/dev/null; req $O POST /api/auth/login/totp "{\"code\":\"$(code $K1 1)\"}")"
+check "  the other one goes on" 200 "$(req $O POST /api/auth/login/totp "{\"code\":\"$(code $K2 1)\"}")"
+check "the only one cannot be removed, no recovery code used" "409 Tablet 9" "$(req $O POST /api/auth/totp "{\"action\":\"remove\",\"id\":\"$(appid Tablet)\",$PW2,\"code\":\"${R[1]}\"}") $(apps)"
+
+echo "=== a lost phone while it is required ==="
+check "required for everyone" 200 "$(req $A POST /api/twofactor-policy '{"require":"all"}')"
+check "a new phone, with a recovery code" "200 Tablet,New phone 8" "$(add ${R[1]} 'New phone') $(apps)"
+check "the lost one removed, with another" "200 New phone 7" "$(req $O POST /api/auth/totp "{\"action\":\"remove\",\"id\":\"$(appid Tablet)\",$PW2,\"code\":\"${R[2]}\"}") $(apps)"
+check "  switching it off stays refused" 403 "$(req $O POST /api/auth/totp "{\"action\":\"disable\",$PW2,\"code\":\"${R[3]}\"}")"
+req $A POST /api/twofactor-policy '{"require":"none"}' >/dev/null
+for i in 3 4 5 6; do add ${R[$i]} "App $i" >/dev/null; done
+check "five apps" "New phone,App 3,App 4,App 5,App 6 3" "$(apps)"
+check "  a sixth is refused, no recovery code used" "409 New phone,App 3,App 4,App 5,App 6 3" "$(req $O POST /api/auth/totp "{\"action\":\"start\",$PW2,\"code\":\"${R[7]}\"}") $(apps)"
+check "an administrator's reset removes them all" "200 false" "$(req $A PUT /api/auth/users/op1 '{"resetTotp":true}') $(op1json 'Boolean(u.totp||u.totpSetup||u.recoveryCodes)')"
+login $O op1 Maple-Root-0001 >/dev/null
+req $O POST /api/auth/totp '{"action":"start"}' >/dev/null; K1=$(key)
+req $O POST /api/auth/totp "{\"action\":\"confirm\",\"code\":\"$(code $K1)\"}" >/dev/null
+check "off with password and a recovery code" "200 false" "$(req $O POST /api/auth/totp "{\"action\":\"disable\",$PW2,\"code\":\"$(field 'd.recoveryCodes[0]' < $BODY)\"}") $(op1json 'Boolean(u.totp)')"
+check "audited, by the app's name" "Tablet Authenticator app true" \
+  "$(audit 'const of=(a)=>l.filter(x=>x.action===a&&x.actor==="op1"&&x.outcome==="success"); of("totp_app_added")[0].detail+" "+of("totp_app_removed")[0].detail+" "+l.some(x=>x.action==="totp_app_added"&&x.outcome==="failure")')"
+check "  no key, no recovery code" "0 0 0" "$(grep -c "$K2" $D/audit.jsonl) $(grep -c "$KEY" $D/audit.jsonl) $(grep -c -- "${R[0]}" $D/audit.jsonl)"
+
 echo "=== the audit log ==="
 check "codes and secrets never written" "0 0" "$(grep -c "$SECRET" $D/audit.jsonl) $(grep -c "$RC2" $D/audit.jsonl)"
 check "on, off, new codes, failed codes" true "$(audit '["totp_enabled","totp_disabled","recovery_codes_regenerated","login_totp"].every(a=>l.some(x=>x.action===a))')"

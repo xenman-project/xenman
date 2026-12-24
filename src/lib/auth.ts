@@ -56,9 +56,11 @@ export interface StoredUser {
   /**
    * Two-factor sign-in (lib/totp.ts): the authenticator secret, sealed with
    * lib/secret-box.ts, and the last time step a code was taken for -- a code
-   * is good once.
+   * is good once. Further apps are in `more`, inside this field: whatever
+   * resets two-factor sign-in by removing it (the appliance console, an older
+   * version after a rollback) removes them all.
    */
-  totp?: { secret: string; enabledAt: string; lastStep: number };
+  totp?: TotpApp & { more?: TotpApp[] };
   /** A secret shown for setting up, not confirmed with a code yet (sealed). */
   totpSetup?: string;
   /** The recovery codes, bcrypt hashes; each one is removed when used. */
@@ -576,8 +578,35 @@ function findUser(users: StoredUser[], username: string): StoredUser | undefined
   return users.find((u) => u.username.toLowerCase() === username.toLowerCase());
 }
 
+/** One authenticator app; those set up before there could be several have neither id nor name. */
+interface TotpApp {
+  id?: string;
+  name?: string;
+  secret: string;
+  enabledAt: string;
+  lastStep: number;
+}
+
+/** So many apps at most: each one more is another code that would be right. */
+export const MAX_TOTP_APPS = 5;
+const FIRST_APP_ID = "first";
+
+const appId = (app: TotpApp) => app.id ?? FIRST_APP_ID;
+const appName = (app: TotpApp) => app.name || "Authenticator app";
+
+/** The user's authenticator apps, the objects themselves: a change to one is saved with the user. */
+function totpApps(user: StoredUser | undefined): TotpApp[] {
+  return user?.totp ? [user.totp, ...(user.totp.more ?? [])] : [];
+}
+
+function cleanAppName(name: unknown): string {
+  return String(name ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 40).trim();
+}
+
 export interface TotpState {
   enabled: boolean;
+  /** The apps whose codes sign in: never their secrets. */
+  apps: { id: string; name: string; addedAt: string }[];
   recoveryLeft: number;
   /** The two-factor policy covers this user. */
   required: boolean;
@@ -590,19 +619,24 @@ export function totpState(username: string): TotpState | null {
   if (!user) return null;
   return {
     enabled: Boolean(user.totp),
+    apps: totpApps(user).map((app) => ({ id: appId(app), name: appName(app), addedAt: app.enabledAt })),
     recoveryLeft: user.recoveryCodes?.length ?? 0,
     required: !user.sso && twoFactorRequiredFor(user.role, readTwoFactorPolicy()),
     ...(user.sso ? { sso: true } : {}),
   };
 }
 
-/** A new secret to set up with, kept until confirmed with a code; it replaces one not confirmed. */
+/**
+ * A new secret to set up with, kept until confirmed with a code; it replaces one
+ * not confirmed. With two-factor sign-in on it is for one more app: the caller
+ * has checked password and code (api/auth/totp).
+ */
 export function startTotpSetup(username: string): { success: boolean; secret?: string; error?: string } {
   const users = loadUsers();
   const user = findUser(users, username);
   if (!user) return { success: false, error: "User not found" };
   if (user.sso) return { success: false, error: `${SSO_ACCOUNT_TEXT}; its second factor is set in Entra ID` };
-  if (user.totp) return { success: false, error: "Two-factor sign-in is already on" };
+  if (totpApps(user).length >= MAX_TOTP_APPS) return { success: false, error: `No more than ${MAX_TOTP_APPS} apps. Remove one first.` };
   const secret = newTotpSecret();
   user.totpSetup = seal(secret);
   saveUsers(users);
@@ -613,32 +647,79 @@ function hashRecoveryCodes(codes: string[]): string[] {
   return codes.map((c) => bcrypt.hashSync(c, BCRYPT_ROUNDS));
 }
 
-/** The code from the app confirms the secret: two-factor sign-in is on, and the recovery codes are made. */
-export function confirmTotpSetup(username: string, code: string): { success: boolean; recoveryCodes?: string[]; error?: string } {
+/**
+ * The code from the app confirms the secret. The first app turns two-factor
+ * sign-in on and makes the recovery codes; one more app leaves those as they are.
+ */
+export function confirmTotpSetup(
+  username: string,
+  code: string,
+  name?: unknown,
+): { success: boolean; recoveryCodes?: string[]; name?: string; error?: string } {
   const users = loadUsers();
   const user = findUser(users, username);
   if (!user || !user.totpSetup) return { success: false, error: "Set up two-factor sign-in first" };
   const secret = unseal(user.totpSetup);
   const step = matchTotp(secret, code);
   if (step === null) return { success: false, error: "The code is not right. Check the time on the phone and try the next one." };
-  const recoveryCodes = newRecoveryCodes();
-  user.totp = { secret: user.totpSetup, enabledAt: new Date().toISOString(), lastStep: step };
-  user.recoveryCodes = hashRecoveryCodes(recoveryCodes);
+  const label = cleanAppName(name);
+  const app: TotpApp = {
+    id: crypto.randomUUID(),
+    ...(label ? { name: label } : {}),
+    secret: user.totpSetup,
+    enabledAt: new Date().toISOString(),
+    lastStep: step,
+  };
   delete user.totpSetup;
+  if (user.totp) {
+    if (totpApps(user).length >= MAX_TOTP_APPS) return { success: false, error: `No more than ${MAX_TOTP_APPS} apps. Remove one first.` };
+    user.totp.more = [...(user.totp.more ?? []), app];
+    saveUsers(users);
+    return { success: true, name: appName(app) };
+  }
+  const recoveryCodes = newRecoveryCodes();
+  user.totp = app;
+  user.recoveryCodes = hashRecoveryCodes(recoveryCodes);
   saveUsers(users);
-  return { success: true, recoveryCodes };
+  return { success: true, recoveryCodes, name: appName(app) };
 }
 
-/** A code from the app, good once: the step it belongs to is remembered. */
+/** A code from one of the apps, good once: each app remembers the step it belongs to. */
 export function checkUserTotp(username: string, code: string): boolean {
   const users = loadUsers();
-  const user = findUser(users, username);
-  if (!user?.totp) return false;
-  const step = matchTotp(unseal(user.totp.secret), code, user.totp.lastStep);
-  if (step === null) return false;
-  user.totp.lastStep = step;
+  for (const app of totpApps(findUser(users, username))) {
+    const step = matchTotp(unseal(app.secret), code, app.lastStep);
+    if (step === null) continue;
+    app.lastStep = step;
+    saveUsers(users);
+    return true;
+  }
+  return false;
+}
+
+/** Whether removeTotpApp would remove it: asked before a code is used up for it. */
+export function totpAppRemovable(username: string, id: string): { success: boolean; error?: string } {
+  const apps = totpApps(findUser(loadUsers(), username));
+  if (!apps.some((app) => appId(app) === id)) return { success: false, error: "This app is not set up any more" };
+  if (apps.length === 1) return { success: false, error: "This is the only app. Add another one first, or turn two-factor sign-in off." };
+  return { success: true };
+}
+
+/** One app less, never the last one. The user proved password and code. */
+export function removeTotpApp(username: string, id: string): { success: boolean; name?: string; error?: string } {
+  const removable = totpAppRemovable(username, id);
+  if (!removable.success) return removable;
+  const users = loadUsers();
+  const user = findUser(users, username)!;
+  const apps = totpApps(user);
+  const gone = apps.find((app) => appId(app) === id)!;
+  const [first, ...more] = apps.filter((app) => app !== gone).map((app) => {
+    const { more: _more, ...own } = app as TotpApp & { more?: TotpApp[] };
+    return own;
+  });
+  user.totp = { ...first, ...(more.length ? { more } : {}) };
   saveUsers(users);
-  return true;
+  return { success: true, name: appName(gone) };
 }
 
 /** A recovery code, used up; how many are left, or null when it is not one of them. */

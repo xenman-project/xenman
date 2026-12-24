@@ -1,12 +1,13 @@
 "use client";
 
 // Two-factor sign-in with an authenticator app (api/auth/totp): setting it up
-// with a QR code, the recovery codes shown once, new ones, switching it off.
+// with a QR code, further apps, the recovery codes shown once, new ones,
+// switching it off.
 // TotpEnrol is also the page a user lands on when the policy requires it
 // (app/setup-2fa).
 
 import { useEffect, useState } from "react";
-import { Copy, Download, ShieldCheck } from "lucide-react";
+import { Copy, Download, ShieldCheck, Smartphone } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SettingRow } from "@/components/setting-row";
+import { useDates } from "@/context/date-format-context";
 
 async function totpCall(body: Record<string, unknown>) {
   const res = await fetch("/api/auth/totp", {
@@ -27,6 +29,13 @@ async function totpCall(body: Record<string, unknown>) {
 }
 
 const codeInput = (value: string) => value.replace(/\D/g, "").slice(0, 6);
+/** Six digits from an app, or a recovery code (xxxx-xxxx). */
+const proofComplete = (code: string) => /^\d{6}$/.test(code.trim()) || code.replace(/[^a-z0-9]/gi, "").length === 8;
+
+interface Setup {
+  secret: string;
+  qrSvg: string;
+}
 
 /** The recovery codes, shown once: copy them or save them as a file. */
 export function RecoveryCodes({ codes, username }: { codes: string[]; username?: string }) {
@@ -81,20 +90,26 @@ export function TotpEnrol({
   onDone,
   onCancel,
   onEnabled,
+  another,
 }: {
   username?: string;
+  /** One more app, its key made already (that took password and code); the recovery codes stay. */
+  another?: Setup;
   onDone: () => void;
   onCancel?: () => void;
   /** Turned on: the codes are on show now, the state around may say so. */
   onEnabled?: () => void;
 }) {
-  const [setup, setSetup] = useState<{ secret: string; qrSvg: string } | null>(null);
+  const [setup, setSetup] = useState<Setup | null>(another ?? null);
+  const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [codes, setCodes] = useState<string[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const more = Boolean(another);
 
   useEffect(() => {
+    if (more) return;
     let gone = false;
     totpCall({ action: "start" })
       .then((d) => !gone && setSetup({ secret: d.secret, qrSvg: d.qrSvg }))
@@ -102,14 +117,16 @@ export function TotpEnrol({
     return () => {
       gone = true;
     };
-  }, []);
+  }, [more]);
 
   async function confirm(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError("");
     try {
-      setCodes((await totpCall({ action: "confirm", code })).recoveryCodes);
+      const { recoveryCodes } = await totpCall({ action: "confirm", code, name });
+      if (!recoveryCodes) return onDone();
+      setCodes(recoveryCodes);
       onEnabled?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -138,7 +155,7 @@ export function TotpEnrol({
   return (
     <form onSubmit={confirm} className="grid gap-4">
       <ol className="list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
-        <li>Scan the QR code with your authenticator app (Microsoft or Google Authenticator, 1Password and the like).</li>
+        <li>Scan the QR code with your authenticator app.</li>
         <li>Enter the six-digit code the app then shows.</li>
       </ol>
       {setup ? (
@@ -157,6 +174,10 @@ export function TotpEnrol({
       ) : (
         !error && <p className="text-sm text-muted-foreground">Preparing…</p>
       )}
+      <div className="grid max-w-xs gap-2">
+        <Label htmlFor="totp-name">Name of the app (optional)</Label>
+        <Input id="totp-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoComplete="off" placeholder="My phone" />
+      </div>
       <div className="grid max-w-[12rem] gap-2">
         <Label htmlFor="totp-confirm">Code from the app</Label>
         <Input
@@ -172,7 +193,7 @@ export function TotpEnrol({
       {error && <p className="text-sm text-red-500">{error}</p>}
       <div className="flex gap-2">
         <Button type="submit" size="sm" disabled={busy || !setup || code.length !== 6}>
-          {busy ? "Checking…" : "Turn on"}
+          {busy ? "Checking…" : more ? "Add app" : "Turn on"}
         </Button>
         {onCancel && (
           <Button type="button" size="sm" variant="outline" onClick={onCancel} disabled={busy}>
@@ -186,6 +207,7 @@ export function TotpEnrol({
 
 interface TotpState {
   enabled: boolean;
+  apps: { id: string; name: string; addedAt: string }[];
   recoveryLeft: number;
   required: boolean;
 }
@@ -193,7 +215,10 @@ interface TotpState {
 /** Settings > Account: the user's own two-factor sign-in. */
 export function TotpSettingsCard({ username }: { username?: string }) {
   const [state, setState] = useState<TotpState | null>(null);
-  const [mode, setMode] = useState<"idle" | "enrol" | "codes" | "disable">("idle");
+  const [mode, setMode] = useState<"idle" | "enrol" | "codes" | "disable" | "add" | "remove">("idle");
+  const [app, setApp] = useState<{ id: string; name: string } | null>(null);
+  const [another, setAnother] = useState<Setup | null>(null);
+  const dates = useDates();
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
   const [codes, setCodes] = useState<string[] | null>(null);
@@ -211,6 +236,8 @@ export function TotpSettingsCard({ username }: { username?: string }) {
 
   const reset = () => {
     setMode("idle");
+    setApp(null);
+    setAnother(null);
     setCode("");
     setPassword("");
     setError("");
@@ -231,13 +258,19 @@ export function TotpSettingsCard({ username }: { username?: string }) {
     }
   }
 
-  async function disable(e: React.FormEvent) {
+  /** What takes password and second factor: one more app, one less, all of it off. */
+  async function proven(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError("");
     try {
-      await totpCall({ action: "disable", password, code });
-      reset();
+      if (mode === "add") {
+        const d = await totpCall({ action: "start", password, code });
+        setAnother({ secret: d.secret, qrSvg: d.qrSvg });
+      } else {
+        await totpCall(mode === "remove" ? { action: "remove", id: app?.id, password, code } : { action: "disable", password, code });
+        reset();
+      }
       load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -282,13 +315,54 @@ export function TotpSettingsCard({ username }: { username?: string }) {
           />
         )}
 
+        {another && (
+          <TotpEnrol
+            username={username}
+            another={another}
+            onCancel={reset}
+            onDone={() => {
+              reset();
+              load();
+            }}
+          />
+        )}
+
         {state?.enabled && mode === "idle" && !codes && (
           <div className="grid gap-3">
+            <ul className="divide-y rounded-md border">
+              {state.apps.map((a) => (
+                <li key={a.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+                  <Smartphone className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block break-words font-medium">{a.name}</span>
+                    <span className="block text-xs text-muted-foreground">Added {dates.date(a.addedAt)}</span>
+                  </span>
+                  {state.apps.length > 1 && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Remove ${a.name}`}
+                      onClick={() => {
+                        setApp(a);
+                        setMode("remove");
+                      }}
+                    >
+                      Remove
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
             <p className="text-sm text-muted-foreground">
               {state.recoveryLeft} recovery code{state.recoveryLeft === 1 ? "" : "s"} left.
               {state.required && " Required for your account: it cannot be turned off."}
             </p>
             <div className="flex flex-wrap gap-2">
+              {state.apps.length < 5 && (
+                <Button size="sm" variant="outline" onClick={() => setMode("add")}>
+                  Add app
+                </Button>
+              )}
               <Button size="sm" variant="outline" onClick={() => setMode("codes")}>
                 New recovery codes
               </Button>
@@ -312,40 +386,47 @@ export function TotpSettingsCard({ username }: { username?: string }) {
           </div>
         )}
 
-        {(mode === "codes" || mode === "disable") && !codes && (
-          <form onSubmit={mode === "codes" ? regenerate : disable} className="grid max-w-sm gap-3">
+        {(mode === "codes" || mode === "disable" || mode === "add" || mode === "remove") && !codes && !another && (
+          <form onSubmit={mode === "codes" ? regenerate : proven} className="grid max-w-sm gap-3">
             <p className="text-sm text-muted-foreground">
               {mode === "codes"
                 ? "New recovery codes replace the old ones, which stop working."
-                : "Turning it off signs you in with the password alone again."}
+                : mode === "add"
+                  ? "A code from any of your apps signs you in. For a new phone, add it here and then remove the old one."
+                  : mode === "remove"
+                    ? `Codes from ${app?.name} stop working. Your other apps and the recovery codes stay.`
+                    : "Turning it off signs you in with the password alone again."}
             </p>
-            {mode === "disable" && (
+            {mode !== "codes" && (
               <div className="grid gap-2">
-                <Label htmlFor="totp-off-pw">Password</Label>
-                <Input id="totp-off-pw" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+                <Label htmlFor="totp-action-pw">Password</Label>
+                <Input id="totp-action-pw" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
               </div>
             )}
             <div className="grid max-w-[12rem] gap-2">
-              <Label htmlFor="totp-action-code">Code from the app</Label>
+              <Label htmlFor="totp-action-code">{mode === "codes" ? "Code from the app" : "Code"}</Label>
               <Input
                 id="totp-action-code"
                 value={code}
-                onChange={(e) => setCode(codeInput(e.target.value))}
-                inputMode="numeric"
+                onChange={(e) => setCode(mode === "codes" ? codeInput(e.target.value) : e.target.value.slice(0, 12))}
+                inputMode={mode === "codes" ? "numeric" : "text"}
                 autoComplete="one-time-code"
                 className="font-mono tracking-widest"
                 placeholder="123456"
               />
             </div>
+            {mode !== "codes" && (
+              <p className="text-xs text-muted-foreground">From an app you have set up, or a recovery code if the phone is lost.</p>
+            )}
             {error && <p className="text-sm text-red-500">{error}</p>}
             <div className="flex gap-2">
               <Button
                 type="submit"
                 size="sm"
-                variant={mode === "disable" ? "destructive" : "default"}
-                disabled={busy || code.length !== 6 || (mode === "disable" && !password)}
+                variant={mode === "disable" || mode === "remove" ? "destructive" : "default"}
+                disabled={busy || (mode === "codes" ? code.length !== 6 : !password || !proofComplete(code))}
               >
-                {mode === "codes" ? "Make new codes" : "Turn off"}
+                {{ codes: "Make new codes", add: "Continue", remove: "Remove", disable: "Turn off" }[mode]}
               </Button>
               <Button type="button" size="sm" variant="outline" onClick={reset} disabled={busy}>
                 Cancel
