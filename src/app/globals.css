@@ -84,11 +84,11 @@
   --sidebar-ring: oklch(0.708 0 0);
   /* The frame: top bar, navigation, the active entry's pill. */
   /* Bar and navigation share one petrol. */
-  --shell-bar: #00343d;
-  --shell-nav: #00343d;
-  --shell-nav-hover: #0b444e;
-  --shell-nav-active: #0d5663;
-  --shell-nav-line: #0e444e;
+  --shell-bar: #003d48;
+  --shell-nav: #003d48;
+  --shell-nav-hover: #0a4e5a;
+  --shell-nav-active: #05758a;
+  --shell-nav-line: #11525e;
   --shell-canvas: #f2f5f5;
   --shell-link: #0b66c3;
 }
@@ -96,11 +96,11 @@
 /* On the root only: the navigation carries .dark too, and must keep the
    frame colours of the theme the page is in. */
 :root.dark {
-  --shell-bar: #07191d;
-  --shell-nav: #07191d;
-  --shell-nav-hover: #0f2a30;
-  --shell-nav-active: #12404a;
-  --shell-nav-line: #10292f;
+  --shell-bar: #01262e;
+  --shell-nav: #01262e;
+  --shell-nav-hover: #083b45;
+  --shell-nav-active: #04606f;
+  --shell-nav-line: #0f4a55;
   --shell-canvas: #0a1f24;
   --shell-link: #5ab4e6;
   /* The dark theme is the light one dimmed. Every grey takes a
