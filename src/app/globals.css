@@ -195,8 +195,8 @@
   color: #dbe7ea;
 }
 
-/* A status badge is its tint alone, without an outline. Badges with no tint
-   (a plain outline) keep theirs. */
-[data-slot="badge"]:is([class*="border-emerald-"], [class*="border-amber-"], [class*="border-red-"], [class*="border-sky-"], [class*="border-blue-"], [class*="border-orange-"], [class*="border-zinc-500/"]) {
+/* A status badge is its tint alone (bg-…-500/10 with border-…-500/20), without
+   an outline. A badge with no tint, as the update notices, keeps its outline. */
+[data-slot="badge"][class*="-500/20"] {
   border-color: transparent;
 }
