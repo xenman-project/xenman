@@ -37,6 +37,7 @@ A disk moves to another storage repository while the VM keeps running.
 
 ### Security
 - **Code scanning findings** – 2FA recovery codes drawn evenly, and address checks in the settings that no longer slow down on crafted input.
+- **Console connection library** – updated to ws 8.23.4, which closes a denial of service by signed-in users (GHSA-37g9-w4hg-h9qr). Other bundled packages updated as well.
 
 ### Changed
 - **Refined look** – softer cards and lines and calmer colors, in the light and dark theme.
