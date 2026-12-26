@@ -38,7 +38,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { xenNet } from "@/components/networking/host-networking";
-import { Grid, Segment, SliderHandle, UNUSED, useWidth, VM_USED } from "./shiny-bar";
+import { MemoryBar, RangeHandle } from "./memory-bar";
 
 // XenCenter's "Edit..." on the Memory tab: for one VM the Memory Settings
 // dialog (BallooningDialog), for several the Memory Settings wizard
@@ -349,9 +349,9 @@ function SettingsPage({
         <EditBar basis={basis} state={state} units={units} onChange={onChange} />
         {basis.hasBallooning && (
           <div className="mx-auto grid w-fit grid-cols-[auto_auto_auto_auto] items-center gap-x-3 gap-y-2">
-            <SliderHandle kind="min" />
+            <RangeHandle kind="min" small />
             <SpinnerRow label="Minimum memory:" value={state.dynMin} range={r.dynMin} units={units} unitLabel={unitLabel} staticMax={staticMax} onChange={set("dynMin")} />
-            <SliderHandle kind="max" />
+            <RangeHandle kind="max" small />
             <SpinnerRow label="Maximum memory:" value={state.dynMax} range={r.dynMax} units={units} unitLabel={unitLabel} staticMax={staticMax} onChange={set("dynMax")} />
           </div>
         )}
@@ -440,24 +440,23 @@ export function Spinner({
 }
 
 /**
- * VMShinyBar while editing: the memory in use in green up to the static
- * maximum (which only grows while editing), with the two sliders below to drag
- * within their limits, in steps of the increment -- or back to where they began.
+ * VMShinyBar while editing: the memory in use up to the static maximum (which
+ * only grows while editing), with a handle for the minimum and one for the
+ * maximum to drag within their limits, in steps of the increment -- or back to
+ * where they began.
  */
 function EditBar({ basis, state, units, onChange }: { basis: MemoryEditBasis; state: MemoryEditState; units: Units; onChange: (s: MemoryEditState) => void }) {
-  const [ref, width] = useWidth();
-  const barRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<"min" | "max" | null>(null);
   const a = amounts(state);
   const [barMax, setBarMax] = useState(Math.max(basis.vm0.staticMax, a.staticMax));
   if (a.staticMax > barMax) setBarMax(a.staticMax);
   const max = Math.max(barMax, a.staticMax);
-  const orig = useRef({ min: basis.vm0.dynamicMin, max: basis.vm0.dynamicMax });
+  const [orig] = useState({ min: basis.vm0.dynamicMin, max: basis.vm0.dynamicMax });
 
   const used = basis.used;
   const at = (bytes: number) => `${Math.min(100, (Math.max(0, bytes) / max) * 100)}%`;
-  const usedText = memorySize(used, false);
-  const tip = basis.vms.length > 1 ? `Current memory usage: ${usedText} per VM` : `Current memory usage: ${usedText}`;
+  const usedText = memorySize(used, true);
+  const usage = `Current memory usage: ${usedText}${basis.vms.length > 1 ? " per VM" : ""}`;
 
   const r = ranges(basis, state);
   // VMShinyBar.SetRanges: rounded inwards to the spinners' units.
@@ -468,13 +467,10 @@ function EditBar({ basis, state, units, onChange }: { basis: MemoryEditBasis; st
   };
   const stepBytes = units === "GB" ? 0.1 * GIB : increment(0, a.staticMax, "MB") * MIB;
 
-  const drag = (kind: "min" | "max", clientX: number) => {
-    const bar = barRef.current;
-    if (!bar) return;
-    const rect = bar.getBoundingClientRect();
+  const drag = (kind: "min" | "max", clientX: number, rect: DOMRect) => {
     const pos = ((clientX - rect.left) / rect.width) * max;
     const [lo, hi] = limits(kind);
-    const original = kind === "min" ? orig.current.min : orig.current.max;
+    const original = kind === "min" ? orig.min : orig.max;
     let bytes: number;
     if (pos <= lo) bytes = lo;
     else if (pos >= hi) bytes = hi;
@@ -488,17 +484,13 @@ function EditBar({ basis, state, units, onChange }: { basis: MemoryEditBasis; st
   };
 
   return (
-    <div ref={ref} className="px-2 pt-7 pb-6">
-      <div className="relative" ref={barRef}>
-        <Grid total={max} width={width} />
-        <div className="relative flex h-5 overflow-hidden rounded-[5px] border border-zinc-800 dark:border-zinc-600">
-          {used > 0 && <Segment color={VM_USED} width={at(used)} caption={[usedText]} align="right" tip={tip} />}
-          {used < max && <Segment color={UNUSED} grow />}
-        </div>
-        {/* DrawSliderRanges: while a slider is held, the range it may move in, light grey under the bar. */}
+    // Room for the handles, which stand out at both ends.
+    <div className="mx-3">
+      <MemoryBar total={max} label={`${usage} of ${memorySize(max, true)}`} segments={[{ key: "used", kind: "vm", bytes: used, caption: usedText, tip: [usage] }]}>
+        {/* DrawSliderRanges: while a handle is held, the range it may move in. */}
         {dragging && (
           <span
-            className="pointer-events-none absolute top-full h-2.5 bg-zinc-300 dark:bg-zinc-600"
+            className="pointer-events-none absolute inset-y-0 bg-foreground/25"
             style={{ left: at(limits(dragging)[0]), width: `calc(${at(limits(dragging)[1])} - ${at(limits(dragging)[0])})` }}
           />
         )}
@@ -513,7 +505,7 @@ function EditBar({ basis, state, units, onChange }: { basis: MemoryEditBasis; st
                 aria-label={kind === "min" ? "Minimum memory" : "Maximum memory"}
                 aria-valuenow={bytes}
                 tabIndex={-1}
-                className={`group absolute top-full z-10 cursor-ew-resize touch-none ${kind === "min" ? "-translate-x-full" : ""}`}
+                className={`group absolute -inset-y-1 z-10 cursor-ew-resize touch-none ${kind === "min" ? "-translate-x-full" : ""}`}
                 style={{ left: at(bytes) }}
                 onPointerDown={(e) => {
                   // The group is disabled when no range may be set.
@@ -522,15 +514,19 @@ function EditBar({ basis, state, units, onChange }: { basis: MemoryEditBasis; st
                   e.currentTarget.setPointerCapture(e.pointerId);
                   setDragging(kind);
                 }}
-                onPointerMove={(e) => dragging === kind && drag(kind, e.clientX)}
+                onPointerMove={(e) => {
+                  // The handles are children of the bar's own box.
+                  const bar = e.currentTarget.parentElement;
+                  if (dragging === kind && bar) drag(kind, e.clientX, bar.getBoundingClientRect());
+                }}
                 onPointerUp={() => setDragging(null)}
                 onPointerCancel={() => setDragging(null)}
               >
-                <SliderHandle kind={kind} active={dragging === kind} />
+                <RangeHandle kind={kind} active={dragging === kind} />
               </span>
             );
           })}
-      </div>
+      </MemoryBar>
     </div>
   );
 }

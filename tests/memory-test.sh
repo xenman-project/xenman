@@ -35,6 +35,32 @@ CONNECT=$(cat $BODY)
 x() { code ${3:-$A} -X POST $B/api/xen $J -d "{\"action\":\"$1\",\"sessionRef\":\"${4:-$S}\"${2:+,$2}}"; }
 GiB=1073741824; MiB=1048576
 
+echo "=== the scale under the bars ==="
+# Loaded from src/ by Node's type stripping; relative imports get their .ts.
+cat > "$FX/hooks.mjs" <<'EOF'
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+export async function resolve(spec, ctx, next) {
+  if (spec.startsWith(".") && !/\.[cm]?[jt]s$/.test(spec)) {
+    const url = new URL(spec + ".ts", ctx.parentURL);
+    if (fs.existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+  }
+  return next(spec, ctx);
+}
+EOF
+printf 'import { register } from "node:module";\nregister("file://%s/hooks.mjs");\n' "$FX" > "$FX/register.mjs"
+scale() { "$NODE" --no-warnings --import "file://$FX/register.mjs" --input-type=module -e "
+const { memoryScale } = await import('$REPO/src/lib/memory-scale.ts');
+const t = memoryScale($1, $2);
+console.log(t.filter((x) => x.label).map((x) => x.label).join('|') + ' ' + t.length + ' ' + Math.round((t.at(-1)?.at ?? 0) * 1000));" 2>&1; }
+check "1 TiB: round amounts, a short tick between, the end labelled" "0|128 GiB|256 GiB|384 GiB|512 GiB|640 GiB|768 GiB|896 GiB|1024 GiB 17 1000" "$(scale "1024*$GiB" 826)"
+check "  a host's 1023.6 GiB, which read 1024 GiB everywhere" "0|128 GiB|256 GiB|384 GiB|512 GiB|640 GiB|768 GiB|896 GiB|1024 GiB 17 1000" "$(scale "1023.6*$GiB" 826)"
+check "  63.8 GiB do not: no label for an end that is not there" "0|8 GiB|16 GiB|24 GiB|32 GiB|40 GiB|48 GiB|56 GiB 16 940" "$(scale "63.8*$GiB" 826)"
+check "96 GiB" "0|16 GiB|32 GiB|48 GiB|64 GiB|80 GiB|96 GiB 13 1000" "$(scale "96*$GiB" 826)"
+check "a phone: beginning, middle and end" "0|512 GiB|1024 GiB 5 1000" "$(scale "1024*$GiB" 300)"
+check "a small VM" "0|64 MiB|128 MiB|192 MiB|256 MiB 9 1000" "$(scale "256*$MiB" 500)"
+check "nothing to show" " 0 0| 0 0" "$(scale 0 800)|$(scale "$GiB" 0)"
+
 echo "=== storage seen from a server ==="
 check "connect: an SR's PBDs, shared or not, and each host's PBDs" "OpaqueRef:pbd-mem-local2 false | xs-01: xs-02:OpaqueRef:pbd-mem-local2" \
   "$(echo "$CONNECT" | field 'const sr=d.srs.find(s=>s.ref==="OpaqueRef:sr-mem-local2"); sr.pbds.join()+" "+sr.shared+" | "+d.hosts.map(h=>h.nameLabel+":"+h.pbds.join()).sort().join(" ")')"

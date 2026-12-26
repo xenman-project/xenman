@@ -41,6 +41,7 @@ A disk moves to another storage repository while the VM keeps running.
 
 ### Changed
 - **Refined look** – softer cards and lines and calmer colors, in the light and dark theme.
+- **Memory tab** – a new memory bar with a scale below, and every VM listed by name and size.
 - **Update packages** – no longer carry the project's source files, tests and docs.
 
 ### Fixed

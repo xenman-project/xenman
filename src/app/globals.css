@@ -68,6 +68,13 @@
   --destructive: oklch(0.577 0.245 27.325);
   --border: #e1e8e9;
   --input: oklch(0.88 0.008 230);
+  /* The memory bar: a VM, the control domain, XenServer itself, what is free,
+     and the text on a VM. Told apart by lightness too, not by hue alone. */
+  --memory-vm: #0a7f92;
+  --memory-dom0: #2a3b41;
+  --memory-xen: #a3b4b8;
+  --memory-free: #e3eaeb;
+  --memory-on-vm: #ffffff;
   --ring: oklch(0.55 0.09 215);
   --chart-1: oklch(0.52 0.22 262);
   --chart-2: oklch(0.6 0.118 184.704);
@@ -138,6 +145,11 @@
   --destructive: oklch(0.704 0.191 22.216);
   --border: rgb(160 215 225 / 9%);
   --input: rgb(160 215 225 / 14%);
+  --memory-vm: #18a2b8;
+  --memory-dom0: #c2d0d3;
+  --memory-xen: #70878d;
+  --memory-free: #1a3a42;
+  --memory-on-vm: #04232a;
   --ring: #3fa9bb;
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);

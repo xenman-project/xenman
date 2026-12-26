@@ -1,18 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Loader2, Monitor, Server, XCircle } from "lucide-react";
 import type { HostConnection } from "@/lib/types";
 import { memorySize, type HostMemory, type MemoryOverview, type VmMemoryRow } from "@/lib/xen-memory";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { xenNet } from "@/components/networking/host-networking";
-import { CONTROL_DOMAIN, Grid, Segment, SliderMark, UNUSED, useWidth, VM_COLORS, VM_USED, XEN } from "./shiny-bar";
+import { KIND_COLOR, MemoryBar, RangeMark, RangeMarkKey, type BarSegment, type MemoryKind } from "./memory-bar";
 import { MemoryEditDialog } from "./memory-edit";
 import { Dom0MemoryDialog } from "./dom0-memory-dialog";
 
 // XenCenter's Memory tab (BallooningPage, HostMemoryRow, HostMemoryControls,
-// HostShinyBar, VMMemoryRow, VMMemoryControlsNoEdit, VMShinyBar, MemoryRowLabel).
+// VMMemoryRow, VMMemoryControlsNoEdit, MemoryRowLabel) with a bar of its own
+// (memory-bar.tsx) in place of XenCenter's glossy one.
 // A pool: a row per live host, the coordinator first, with its bar and figures.
 // A host: its row, then its VMs, those with the same settings in one row.
 
@@ -114,10 +115,10 @@ const POWER_COLOR: Record<string, string> = {
   Suspended: "text-amber-500",
 };
 
-/** VMMemoryRow: the VMs' names above (MemoryRowLabel), then their bar and settings. */
+/** VMMemoryRow: the VMs' names (MemoryRowLabel), their bar and settings. */
 function VmRow({ row, onEdit }: { row: VmMemoryRow; onEdit?: () => void }) {
   const [expanded, setExpanded] = useState(false);
-  // MemoryRowLabel: one line, "..." and "Show All" when the names do not fit.
+  // MemoryRowLabel: one line, faded out and "Show All" when the names do not fit.
   // Measured on the line and on the names (their natural width), whichever changes.
   const namesRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
@@ -143,8 +144,27 @@ function VmRow({ row, onEdit }: { row: VmMemoryRow; onEdit?: () => void }) {
     : [["Memory", row.staticMax, null]];
 
   return (
-    <Card className="gap-0 overflow-hidden py-0 sm:gap-0 sm:py-0">
-      <div className="flex items-start gap-3 border-b bg-muted/60 px-4 py-2 text-sm">
+    <MemoryCard
+      figures={
+        <>
+          {onEdit && (
+            <div className="mb-2 flex justify-end">
+              <Button variant="outline" size="sm" onClick={onEdit}>
+                Edit
+              </Button>
+            </div>
+          )}
+          <Figures
+            rows={figures.map(([label, bytes, mark]) => ({
+              label,
+              mark: mark === "min" || (mark === "max" && marksMaximum(row)),
+              value: memorySize(bytes, true),
+            }))}
+          />
+        </>
+      }
+    >
+      <div className="flex items-start gap-3 text-sm font-medium">
         <div
           ref={namesRef}
           className={`min-w-0 flex-1 ${expanded ? "" : "overflow-hidden"}`}
@@ -160,160 +180,166 @@ function VmRow({ row, onEdit }: { row: VmMemoryRow; onEdit?: () => void }) {
             ))}
           </div>
         </div>
-        {!expanded && overflows && <span className="shrink-0 text-muted-foreground">...</span>}
         {(overflows || expanded) && (
-          <button type="button" className="shrink-0 text-primary underline-offset-2 hover:underline" onClick={() => setExpanded(!expanded)}>
+          <button type="button" className={`shrink-0 font-normal ${LINK}`} onClick={() => setExpanded(!expanded)}>
             {expanded ? "Show Fewer" : "Show All"}
           </button>
         )}
       </div>
-      <CardContent className="py-4">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center">
-          <div className="min-w-0 flex-1 px-1">
-            <VmBar row={row} />
-          </div>
-          <div className="w-full shrink-0 text-sm lg:w-64">
-            {onEdit && (
-              <div className="mb-2 flex justify-end">
-                <Button variant="outline" size="sm" onClick={onEdit}>
-                  Edit
-                </Button>
-              </div>
-            )}
-            <dl className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-0.5">
-              {figures.map(([label, bytes, mark]) => (
-                <div key={label} className="contents">
-                  <span className="flex w-3 justify-center">{mark && <SliderMark kind={mark} />}</span>
-                  <dt>{label}</dt>
-                  <dd className="text-right tabular-nums">{memorySize(bytes, true)}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        </div>
+      <VmBar row={row} />
+    </MemoryCard>
+  );
+}
+
+/** Below the end of the bar the maximum has a mark of its own; at the end the bar says it. */
+const marksMaximum = (row: VmMemoryRow) => row.dynamicMax < row.staticMax * 0.995;
+
+/** VMShinyBar's content: the memory in use up to the static maximum, with ballooning its range. */
+function VmBar({ row }: { row: VmMemoryRow }) {
+  const max = row.staticMax;
+  if (max <= 0) return null;
+  const at = (bytes: number) => `${Math.min(100, (Math.max(0, bytes) / max) * 100)}%`;
+  const usage = `Current memory usage: ${memorySize(row.used, true)}${row.vms.length > 1 ? " per VM" : ""}`;
+  const names = row.vms.map((v) => v.name).join(", ");
+  return (
+    <MemoryBar
+      total={max}
+      label={`${names}: ${usage} of ${memorySize(max, true)}`}
+      segments={[{ key: "used", kind: "vm", bytes: row.used, caption: memorySize(row.used, true), tip: [names, usage] }]}
+    >
+      {row.ballooning && <RangeMark at={at(row.dynamicMin)} tip={`Minimum memory: ${memorySize(row.dynamicMin, true)}`} />}
+      {row.ballooning && marksMaximum(row) && <RangeMark at={at(row.dynamicMax)} tip={`Maximum memory: ${memorySize(row.dynamicMax, true)}`} />}
+    </MemoryBar>
+  );
+}
+
+const LINK = "text-primary underline underline-offset-2 dark:text-[var(--memory-vm)]";
+
+/** A row of the tab: name, bar and what belongs to it on the left, the figures on the right. */
+function MemoryCard({ children, figures }: { children: ReactNode; figures: ReactNode }) {
+  return (
+    <Card className="gap-0 py-4 sm:gap-0 sm:py-4">
+      <CardContent className="grid gap-x-8 gap-y-4 lg:grid-cols-[minmax(0,1fr)_16.5rem] lg:items-center">
+        <div className="min-w-0 space-y-3">{children}</div>
+        <div className="text-sm">{figures}</div>
       </CardContent>
     </Card>
   );
 }
 
-/**
- * VMShinyBar: the grid up to the static maximum, the memory in use in green
- * with its size at the right end, and -- with ballooning -- a mark below for
- * the minimum and one for the maximum.
- */
-function VmBar({ row }: { row: VmMemoryRow }) {
-  const [ref, width] = useWidth();
-  const max = row.staticMax;
-  if (max <= 0) return <div ref={ref} />;
-  const at = (bytes: number) => `${Math.min(100, (Math.max(0, bytes) / max) * 100)}%`;
-  const used = memorySize(row.used, false);
-  const tip = row.vms.length > 1 ? `Current memory usage: ${used} per VM` : `Current memory usage: ${used}`;
+function Figures({ rows }: { rows: { label: string; value: ReactNode; mark?: boolean }[] }) {
   return (
-    <div ref={ref} className="pt-7 pb-4">
-      <div className="relative">
-        <Grid total={max} width={width} />
-        <div className="relative flex h-5 overflow-hidden rounded-[5px] border border-zinc-800 dark:border-zinc-600">
-          {row.used > 0 && <Segment color={VM_USED} width={at(row.used)} caption={[used]} align="right" tip={tip} />}
-          {row.used < max && <Segment color={UNUSED} grow />}
+    <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5">
+      {rows.map((r) => (
+        <div key={r.label} className="contents">
+          <dt className="flex items-center gap-2 text-muted-foreground">
+            {r.label}
+            {r.mark && <RangeMarkKey />}
+          </dt>
+          <dd className="text-right tabular-nums">{r.value}</dd>
         </div>
-        {row.ballooning && (
-          <>
-            <span className="absolute top-full -translate-x-full" style={{ left: at(row.dynamicMin) }}>
-              <SliderMark kind="min" />
-            </span>
-            <span className="absolute top-full" style={{ left: at(row.dynamicMax) }}>
-              <SliderMark kind="max" />
-            </span>
-          </>
-        )}
-      </div>
-    </div>
+      ))}
+    </dl>
   );
 }
 
 function HostRow({ host, onEditControlDomain }: { host: HostMemory; onEditControlDomain?: () => void }) {
-  const figures: [string, number][] = [
-    ["Total memory", host.total],
-    ["Currently used", host.used],
-    ["Control domain memory", host.dom0],
-    ["Available memory", host.available],
-    ["Total max memory", host.totalMax],
-  ];
   return (
-    <Card>
-      <CardContent className="space-y-2 py-4">
-        <p className="flex items-center gap-2 text-sm">
-          <Server className="h-4 w-4 text-emerald-600" />
-          {host.hostName}
-        </p>
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center">
-          <div className="min-w-0 flex-1 px-1">
-            <HostBar host={host} />
-          </div>
-          <div className="w-full shrink-0 text-sm lg:w-64">
-            <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5">
-              {figures.map(([label, bytes]) => (
-                <div key={label} className="contents">
-                  <dt>{label}</dt>
-                  <dd className="text-right tabular-nums">
-                    {/* HostMemoryControls: the control domain's memory is a link to its settings. */}
-                    {label === "Control domain memory" && onEditControlDomain ? (
-                      <button type="button" className="text-primary underline underline-offset-2" onClick={onEditControlDomain}>
-                        {memorySize(bytes, true)}
-                      </button>
-                    ) : (
-                      memorySize(bytes, true)
-                    )}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-            <p className="mt-0.5 text-right">({host.overcommit}% of total memory)</p>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
+    <MemoryCard
+      figures={
+        <Figures
+          rows={[
+            { label: "Total memory", value: memorySize(host.total, true) },
+            { label: "Currently used", value: memorySize(host.used, true) },
+            {
+              label: "Control domain memory",
+              // HostMemoryControls: the control domain's memory is a link to its settings.
+              value: onEditControlDomain ? (
+                <button type="button" className={LINK} onClick={onEditControlDomain}>
+                  {memorySize(host.dom0, true)}
+                </button>
+              ) : (
+                memorySize(host.dom0, true)
+              ),
+            },
+            { label: "Available memory", value: memorySize(host.available, true) },
+            {
+              label: "Total max memory",
+              value: (
+                <span
+                  className={host.overcommit > 100 ? "text-amber-700 dark:text-amber-400" : undefined}
+                  title={`${host.overcommit}% of total memory${host.overcommit > 100 ? ". Not every VM can have its maximum at the same time." : ""}`}
+                >
+                  {memorySize(host.totalMax, true)} ({host.overcommit}%)
+                </span>
+              ),
+            },
+          ]}
+        />
+      }
+    >
+      <p className="flex items-center gap-2 text-sm font-medium">
+        <Server className="h-4 w-4 text-emerald-600" />
+        {host.hostName}
+      </p>
+      <HostBar host={host} />
+    </MemoryCard>
   );
 }
 
-/** HostShinyBar: a grid above, then Xen, the control domain, each VM and the free rest. */
+/** So many VMs are listed under a bar until one asks for all. */
+const LISTED = 6;
+const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+
+/** HostShinyBar's content: Xen, the control domain, each VM (the largest first) and the free rest, and below it who is who. */
 function HostBar({ host }: { host: HostMemory }) {
-  const [ref, width] = useWidth();
-
-  if (host.total <= 0) return <div ref={ref} />;
-  const pct = (bytes: number) => `${(Math.max(0, bytes) / host.total) * 100}%`;
-  const usage = (name: string, bytes: number) => `${name}\nCurrent memory usage: ${memorySize(bytes, true)}`;
-  const controlDomain = `Control domain on host ${host.hostName}`;
-  const usedBytes = Math.max(0, host.xen) + host.dom0 + host.vms.reduce((n, v) => n + v.bytes, 0);
-
+  const [all, setAll] = useState(false);
+  if (host.total <= 0) return null;
+  // By whole GiB: a ballooning VM does not change places with every reading.
+  const gib = (bytes: number) => Math.round(bytes / 1024 ** 3);
+  const vms = [...host.vms].sort((a, b) => gib(b.bytes) - gib(a.bytes) || byName(a.name, b.name));
+  const usage = (bytes: number) => `Current memory usage: ${memorySize(bytes, true)}`;
+  const segments: BarSegment[] = [
+    { key: "xen", kind: "xen", bytes: host.xen, tip: [BRAND, usage(host.xen)] },
+    { key: "dom0", kind: "dom0", bytes: host.dom0, tip: [`Control domain on host ${host.hostName}`, usage(host.dom0)] },
+    ...vms.map((vm): BarSegment => {
+      const tip: BarSegment["tip"] = [vm.name, usage(vm.bytes)];
+      if (vm.dynamicMin !== undefined && vm.dynamicMax !== undefined) {
+        tip.push(`Minimum memory: ${memorySize(vm.dynamicMin, true)}`, `Maximum memory: ${memorySize(vm.dynamicMax, true)}`);
+        if (vm.staticMax !== undefined) tip.push(`Static maximum: ${memorySize(vm.staticMax, true)}`);
+      }
+      return { key: vm.vmRef, kind: "vm", bytes: vm.bytes, caption: vm.name, tip };
+    }),
+  ];
+  // One more alone is listed as well: "1 more VM" would take the same room.
+  const few = vms.length <= LISTED + 1;
+  const listed = few || all ? vms : vms.slice(0, LISTED);
+  const rest = vms.slice(listed.length);
   return (
-    <div ref={ref} className="pt-7">
-      <div className="relative">
-        <Grid total={host.total} width={width} />
-        <div className="relative flex h-10 overflow-hidden rounded-[5px] border border-zinc-800 dark:border-zinc-600">
-          {host.xen > 0 && <Segment color={XEN} width={pct(host.xen)} caption={[BRAND, memorySize(host.xen, false)]} tip={usage(BRAND, host.xen)} />}
-          {host.dom0 > 0 && (
-            <Segment color={CONTROL_DOMAIN} width={pct(host.dom0)} caption={[controlDomain, memorySize(host.dom0, false)]} tip={usage(controlDomain, host.dom0)} />
-          )}
-          {host.vms.map((vm, i) => {
-            let tip = usage(vm.name, vm.bytes);
-            if (vm.dynamicMin !== undefined && vm.dynamicMax !== undefined) {
-              tip += `\nMinimum memory: ${memorySize(vm.dynamicMin, true)}\nMaximum memory: ${memorySize(vm.dynamicMax, true)}`;
-              if (vm.staticMax !== undefined) tip += `\nStatic maximum: ${memorySize(vm.staticMax, true)}`;
-            }
-            return (
-              <Segment
-                key={vm.vmRef}
-                color={VM_COLORS[i % VM_COLORS.length]}
-                width={pct(vm.bytes)}
-                caption={[vm.name, memorySize(vm.bytes, false)]}
-                tip={tip}
-              />
-            );
-          })}
-          {usedBytes < host.total && <Segment color={UNUSED} grow />}
-        </div>
+    <>
+      <MemoryBar total={host.total} segments={segments} label={`${host.hostName}: ${memorySize(host.used, true)} of ${memorySize(host.total, true)} in use`} />
+      <div className="flex flex-wrap gap-x-[18px] gap-y-1 text-[13px]">
+        {host.xen > 0 && <Entry kind="xen" name={BRAND} bytes={host.xen} />}
+        {host.dom0 > 0 && <Entry kind="dom0" name="Control domain" bytes={host.dom0} />}
+        {listed.map((vm) => (
+          <Entry key={vm.vmRef} kind="vm" name={vm.name} bytes={vm.bytes} />
+        ))}
+        {!few && (
+          <button type="button" className={LINK} aria-expanded={all} onClick={() => setAll(!all)}>
+            {all ? "Show Fewer" : `${rest.length} more VMs, ${memorySize(rest.reduce((n, v) => n + v.bytes, 0), true)}`}
+          </button>
+        )}
       </div>
-    </div>
+    </>
+  );
+}
+
+function Entry({ kind, name, bytes }: { kind: MemoryKind; name: string; bytes: number }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <span aria-hidden className={`h-[9px] w-[9px] shrink-0 rounded-[3px] ${KIND_COLOR[kind]}`} />
+      <span className="min-w-0 break-words text-muted-foreground">{name}</span>
+      <span className="shrink-0 tabular-nums">{memorySize(bytes, true)}</span>
+    </span>
   );
 }
