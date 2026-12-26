@@ -4,7 +4,11 @@ All notable changes to XenMan. Each release on GitHub takes its notes from the
 section of its version here; a release candidate (`v1.2.3-rc.1`) from the
 section of the version it leads to.
 
-## [1.0.9] - Unreleased
+## [1.0.9] - 2026-12-30
+
+The last XenMan release of 2026 brings online updates for the appliance, a new VM list, moving virtual disks between storage repositories and a refined look. It also closes several security gaps, so updating is recommended.
+
+**Updating from 1.0.8:** upload the `.xenup` file once more under Settings > Appliance > Updates. After that, the appliance finds new releases on GitHub and installs them from the same page.
 
 ### Highlights
 
@@ -17,6 +21,11 @@ Softer cards and lines and calmer colors, in the light and dark theme.
 CPU and memory load, uptime and VM Tools version of every VM at a glance, with the columns each user picks.
 
 ![VM list](https://raw.githubusercontent.com/xenman-project/xenman/main/docs/releases/1.0.9/vm-list-columns.png)
+
+#### Memory tab
+A new memory bar per host with a scale below, and every VM listed by name and size.
+
+![Memory tab](https://raw.githubusercontent.com/xenman-project/xenman/main/docs/releases/1.0.9/memory-tab.png)
 
 #### Move virtual disks
 A disk moves to another storage repository while the VM keeps running.
@@ -31,7 +40,6 @@ A disk moves to another storage repository while the VM keeps running.
 - **Trusted certificates** – the appliance can trust the certificate authority of a firewall that inspects HTTPS.
 - **VM list** – current CPU and memory load, uptime and VM Tools version of each VM, with search, host filter, sorting, and console and power buttons in every row. Shift selects several VMs at once.
 - **Choose the VM list columns** – each user picks the columns to show, including the operating system.
-- **Move virtual disks** – to another storage repository, also while the VM runs.
 - **VM Tools check** – the appliance looks up the newest VM Tools for Windows at XenServer (pvupdates.vmd.citrix.com) together with its own updates, and the VM list marks older ones.
 - **Several authenticator apps** – each user can add and remove their own 2FA apps under Settings > Account, also for a new or lost phone.
 
@@ -45,8 +53,7 @@ A disk moves to another storage repository while the VM keeps running.
 - **Console connection library** – updated to ws 8.23.4, which closes a denial of service by signed-in users (GHSA-37g9-w4hg-h9qr). Other bundled packages updated as well.
 
 ### Changed
-- **Refined look** – softer cards and lines and calmer colors, in the light and dark theme, and XenMan's own icon in the browser tab.
-- **Memory tab** – a new memory bar with a scale below, and every VM listed by name and size.
+- **Browser tab** – shows XenMan's own icon.
 - **Update packages** – no longer carry the project's source files, tests and docs.
 
 ### Fixed
@@ -54,6 +61,11 @@ A disk moves to another storage repository while the VM keeps running.
 - **VM console after a restart** – the console window connects to the VM's new console instead of waiting to reconnect, as in XenCenter.
 - **Sidebar width** – the memory figures of the hosts are no longer cut off.
 - **VM memory** – VMs created in XenMan can be set to less memory later, as in XenCenter, and Settings changes the memory range of a running VM.
+
+### Thank you
+Many thanks to @valkyrelord-hue for testing XenMan and reporting problems.
+
+Happy New Year to everyone who uses XenMan, and all the best for 2027!
 
 ## [1.0.8] - 2026-12-15
 
