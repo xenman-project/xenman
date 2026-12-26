@@ -40,7 +40,7 @@ A disk moves to another storage repository while the VM keeps running.
 - **Console connection library** – updated to ws 8.23.4, which closes a denial of service by signed-in users (GHSA-37g9-w4hg-h9qr). Other bundled packages updated as well.
 
 ### Changed
-- **Refined look** – softer cards and lines and calmer colors, in the light and dark theme.
+- **Refined look** – softer cards and lines and calmer colors, in the light and dark theme, and XenMan's own icon in the browser tab.
 - **Memory tab** – a new memory bar with a scale below, and every VM listed by name and size.
 - **Update packages** – no longer carry the project's source files, tests and docs.
 
