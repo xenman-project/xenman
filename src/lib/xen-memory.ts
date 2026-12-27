@@ -78,6 +78,9 @@ export interface VmMemoryEditVm {
   windows: boolean;
   /** VM.MaxMemAllowed: the template restriction "memory-static-max", else 1 TiB. */
   maxMemAllowed: number;
+  /** Its own static minimum, and how far down that may be set (staticMinFloor). */
+  staticMin: number;
+  staticMinFloor: number;
   /** HVM_boot_policy set: memory-ratio-hvm applies, else memory-ratio-pv. */
   hvm: boolean;
 }
@@ -283,6 +286,23 @@ function xapiTime(v: unknown): number {
 
 const TIB = 1024 ** 4;
 
+/**
+ * How low a VM's static minimum may be set: to that of the template it was made
+ * from (same reference_label, the lowest if there are several), never above its
+ * own. XenMan up to 1.0.8 gave new VMs a static minimum as large as their
+ * memory, so without this their memory could not be lowered on the Memory tab.
+ */
+export function staticMinFloor(vms: Recs, vm: Rec): number {
+  const own = num(vm.memory_static_min);
+  const label = str(vm.reference_label);
+  if (!label) return own;
+  const templates = Object.values(vms)
+    .filter((v) => v.is_a_template === true && str(v.reference_label) === label)
+    .map((v) => num(v.memory_static_min))
+    .filter((n) => n > 0);
+  return Math.min(own, ...templates);
+}
+
 /** BallooningPage for a host (its real, shown VMs whose home it is) or one VM, grouped by settings. */
 function vmRowsOf(
   raw: MemoryInput,
@@ -363,6 +383,8 @@ function vmRowsOf(
         tools: tools(vm),
         windows: windows(vm),
         maxMemAllowed: maxMemAllowed(vm),
+        staticMin: num(vm.memory_static_min),
+        staticMinFloor: staticMinFloor(raw.vms, vm),
         hvm: str(vm.HVM_boot_policy) !== "",
       }));
       return {

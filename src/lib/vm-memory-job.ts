@@ -1,10 +1,11 @@
 // Changing VMs' memory settings, as XenCenter's "Edit..." on the Memory tab
 // does (ChangeMemorySettingsAction, one per VM, all at once): a new static
-// maximum needs the VM halted, so a VM that is not is shut down (cleanly if it
-// may be, else hard), the settings are set together (VM.set_memory_limits, or
-// VM.set_memory_dynamic_range when only the range changes), and the VM is
-// started again where it lived -- even when setting failed. A job of its own,
-// as shutting down and starting VMs outlasts a request.
+// maximum, or a minimum below the static one, needs the VM halted, so a VM that
+// is not is shut down (cleanly if it may be, else hard), the settings are set
+// together (VM.set_memory_limits, or VM.set_memory_dynamic_range when only the
+// range changes), and the VM is started again where it lived -- even when
+// setting failed. A job of its own, as shutting down and starting VMs outlasts
+// a request.
 
 import { audit } from "./audit";
 import type { UserRole } from "./auth";
@@ -39,6 +40,13 @@ export interface VmMemoryValues {
   dynamicMin: number;
   dynamicMax: number;
   staticMax: number;
+}
+
+/** A VM to change, with how low its static minimum may go. */
+export interface ChosenVm {
+  ref: string;
+  record: Rec;
+  floor: number;
 }
 
 export interface VmMemoryContext {
@@ -76,18 +84,21 @@ const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const num = (v: unknown) => Number(v) || 0;
 
+/** The static limits change: a new maximum, or a minimum below the static one. */
+const staticChange = (vm: Rec, values: VmMemoryValues) =>
+  num(vm.memory_static_max) !== values.staticMax || values.dynamicMin < num(vm.memory_static_min);
+
 /** What ChangeMemorySettingsAction decides for one VM. */
 export function needsReboot(vm: Rec, values: VmMemoryValues): boolean {
-  const staticChanged = num(vm.memory_static_max) !== values.staticMax; // static_min is kept as it is
   const power = str(vm.power_state);
-  return staticChanged ? power !== "Halted" : power !== "Halted" && power !== "Running";
+  return staticChange(vm, values) ? power !== "Halted" : power !== "Halted" && power !== "Running";
 }
 
-/** The order XAPI insists on, for each VM with its own static minimum. */
-export function valuesProblem(vm: Rec, values: VmMemoryValues): string | null {
+/** The order XAPI insists on, for each VM with how low its static minimum may go (staticMinFloor). */
+export function valuesProblem(vm: Rec, values: VmMemoryValues, floor: number): string | null {
   const { dynamicMin, dynamicMax, staticMax } = values;
   if (![dynamicMin, dynamicMax, staticMax].every((n) => Number.isSafeInteger(n) && n > 0)) return "The memory amounts are not valid";
-  if (!(num(vm.memory_static_min) <= dynamicMin && dynamicMin <= dynamicMax && dynamicMax <= staticMax)) {
+  if (!(floor <= dynamicMin && dynamicMin <= dynamicMax && dynamicMax <= staticMax)) {
     return `For ${str(vm.name_label)} the memory must keep static minimum ≤ minimum ≤ maximum ≤ static maximum`;
   }
   return null;
@@ -100,7 +111,7 @@ function xapiText(err: unknown): string {
   return `${e?.message ?? String(err)}${data}`;
 }
 
-export function startVmMemoryChange(ctx: VmMemoryContext, vms: { ref: string; record: Rec }[], values: VmMemoryValues): VmMemoryJob {
+export function startVmMemoryChange(ctx: VmMemoryContext, vms: ChosenVm[], values: VmMemoryValues): VmMemoryJob {
   const job: VmMemoryJob = {
     id: crypto.randomUUID(),
     poolId: ctx.poolId,
@@ -113,7 +124,7 @@ export function startVmMemoryChange(ctx: VmMemoryContext, vms: { ref: string; re
   return job;
 }
 
-async function run(ctx: VmMemoryContext, job: VmMemoryJob, vms: { ref: string; record: Rec }[], values: VmMemoryValues) {
+async function run(ctx: VmMemoryContext, job: VmMemoryJob, vms: ChosenVm[], values: VmMemoryValues) {
   const call: XapiCall = <T>(method: string, params: unknown[]) =>
     xenApiCall<T>(ctx.address, ctx.port, ctx.useSsl, method, [ctx.sessionRef, ...params]);
 
@@ -132,13 +143,16 @@ async function run(ctx: VmMemoryContext, job: VmMemoryJob, vms: { ref: string; r
   };
 
   await Promise.all(
-    vms.map(async ({ ref }, i) => {
+    vms.map(async ({ ref, floor }, i) => {
       const entry = job.vms[i];
       entry.state = "running";
       try {
         const vm = await call<Rec>("VM.get_record", [ref]);
         const reboot = needsReboot(vm, values);
-        const staticChanged = num(vm.memory_static_max) !== values.staticMax;
+        const staticChanged = staticChange(vm, values);
+        // Kept as it is, unless the minimum goes below it: then the template's.
+        const staticMin = num(vm.memory_static_min);
+        const newStaticMin = values.dynamicMin < staticMin ? Math.min(staticMin, floor) : staticMin;
         const home = reboot ? await homeOf(vm) : null;
         if (reboot) {
           const ops = Array.isArray(vm.allowed_operations) ? vm.allowed_operations.map(String) : [];
@@ -164,7 +178,7 @@ async function run(ctx: VmMemoryContext, job: VmMemoryJob, vms: { ref: string; r
         try {
           if (staticChanged) {
             await call("VM.set_memory_limits", [
-              ref, String(num(vm.memory_static_min)), String(values.staticMax), String(values.dynamicMin), String(values.dynamicMax),
+              ref, String(newStaticMin), String(values.staticMax), String(values.dynamicMin), String(values.dynamicMax),
             ]);
           } else {
             await call("VM.set_memory_dynamic_range", [ref, String(values.dynamicMin), String(values.dynamicMax)]);

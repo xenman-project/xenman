@@ -59,7 +59,7 @@ export interface MemoryEditState {
 
 /** Everything the limits depend on: the VMs chosen (the first leads, as vm0) and the pool. */
 export interface MemoryEditBasis {
-  vm0: { power: string; staticMin: number; staticMax: number; dynamicMin: number; dynamicMax: number };
+  vm0: { power: string; staticMax: number; dynamicMin: number; dynamicMax: number };
   vms: VmMemoryEditVm[];
   /** vm0.SupportsBallooning. */
   hasBallooning: boolean;
@@ -70,7 +70,7 @@ export interface MemoryEditBasis {
 
 export function basisOf(row: VmMemoryRow, chosen: VmMemoryEditVm[], ctx: MemoryEditContext): MemoryEditBasis {
   return {
-    vm0: { power: chosen[0]?.power ?? row.power, staticMin: row.staticMin, staticMax: row.staticMax, dynamicMin: row.dynamicMin, dynamicMax: row.dynamicMax },
+    vm0: { power: chosen[0]?.power ?? row.power, staticMax: row.staticMax, dynamicMin: row.dynamicMin, dynamicMax: row.dynamicMax },
     vms: chosen,
     hasBallooning: row.ballooning,
     used: row.used,
@@ -144,7 +144,9 @@ export function ranges(b: MemoryEditBasis, s: MemoryEditState): MemoryRanges {
   const mdm = maxDynMin(b);
   const msm = spinnerMax(b);
   const frac = memoryRatio(b);
-  const sMin = b.vm0.staticMin;
+  // XenCenter stops at vm0's static minimum; here a VM may go down to its
+  // template's (staticMinFloor), which takes a reboot like a new static maximum.
+  const sMin = Math.max(0, ...b.vms.map((v) => v.staticMinFloor));
 
   // DynMinSpinnerMax / DynMinSpinnerMin / StatMaxSpinnerMax.
   let maxDM = dynamicMax;
@@ -222,13 +224,19 @@ export function finalChange(b: MemoryEditBasis, s: MemoryEditState): MemoryChang
   let dynamicMin = b.hasBallooning ? Math.trunc(a.dynamicMin) : staticMax;
   let dynamicMax = b.hasBallooning ? Math.trunc(a.dynamicMax) : staticMax;
   let confirm: string | null = null;
+  const one = b.vms.length === 1;
   if (Math.trunc(orig / MIB) === Math.trunc(staticMax / MIB)) {
     // Not a change, only rounding: keep the static maximum as it is.
     if (dynamicMin === staticMax) dynamicMin = orig;
     if (dynamicMax === staticMax) dynamicMax = orig;
     staticMax = orig;
+    // Below the static minimum: that has to be lowered, which only a halted VM allows.
+    if (b.vms.some((v) => v.power !== "Halted" && dynamicMin < v.staticMin)) {
+      confirm = one
+        ? "Changing the minimum memory of this VM will cause it to be rebooted."
+        : "Changing the minimum memory of these VMs will cause them to be rebooted.";
+    }
   } else if (b.vms.some((v) => v.power !== "Halted")) {
-    const one = b.vms.length === 1;
     if (s.advanced) {
       confirm = one
         ? "Changing the static maximum memory of this VM will cause it to be rebooted."

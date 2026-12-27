@@ -28,7 +28,8 @@ import {
   vmSetNameDescription,
   vmSetVCPUsMax,
   vmSetVCPUsAtStartup,
-  vmSetMemoryLimits,
+  vmChangeMemoryLimits,
+  vmSetNewVmMemory,
   vmAddTag,
   vmRemoveTag,
   vdiResize,
@@ -133,7 +134,7 @@ import { backgroundOutcome, dropAction, isInternalTask, markLinkedTask, settleAc
 import { cancelIsAdminOnly, recentTasks } from "@/lib/recent-tasks";
 import { getMgmtJob, runningMgmtJob, startManagementChange } from "@/lib/network-mgmt-job";
 import { buildGpuOverview } from "@/lib/xen-gpu";
-import { buildMemoryOverview } from "@/lib/xen-memory";
+import { buildMemoryOverview, staticMinFloor } from "@/lib/xen-memory";
 import { busyVm, getVmMemoryJob, needsReboot, startVmMemoryChange, valuesProblem } from "@/lib/vm-memory-job";
 import { buildMovePlan, diskBlockedReason, isDiskOf, loadMoveRecords, moveBlockedReason, startMove } from "@/lib/vdi-move";
 import { buildCopyPlan, convertBlockedReason, convertToTemplate, copyBlockedReason, loadCopyRecords, startCopy, uniqueName } from "@/lib/vm-copy";
@@ -1398,8 +1399,9 @@ async function dispatch(request: NextRequest) {
       }
 
       case "vm_set_memory_limits": {
-        const { staticMin, staticMax, dynMin, dynMax } = body;
-        await vmSetMemoryLimits(host, port, useSsl, sessionRef, vmRef, staticMin, staticMax, dynMin, dynMax);
+        const { staticMax, dynMin, dynMax } = body;
+        const problem = await vmChangeMemoryLimits(host, port, useSsl, sessionRef, vmRef, Number(staticMax), Number(dynMin), Number(dynMax));
+        if (problem) return NextResponse.json({ error: problem }, { status: 400 });
         return NextResponse.json({ success: true });
       }
 
@@ -2071,11 +2073,15 @@ async function dispatch(request: NextRequest) {
         const records = await Promise.all(
           vmRefs.map((ref) => xenApiCall<Record<string, unknown>>(host, port, useSsl, "VM.get_record", [sessionRef, ref])),
         );
-        for (const vm of records) {
+        // Below a VM's static minimum: as far as its template's goes.
+        const below = records.some((vm) => values.dynamicMin < Number(vm.memory_static_min));
+        const allVms = below ? await xenApiCall<Record<string, Record<string, unknown>>>(host, port, useSsl, "VM.get_all_records", [sessionRef]) : {};
+        const floors = records.map((vm) => staticMinFloor(allVms, vm));
+        for (const [i, vm] of records.entries()) {
           if (vm.is_a_template === true || vm.is_a_snapshot === true || vm.is_control_domain === true) {
             return NextResponse.json({ error: `${String(vm.name_label)} is not a VM` }, { status: 400 });
           }
-          const problem = valuesProblem(vm, values);
+          const problem = valuesProblem(vm, values, floors[i]);
           if (problem) return NextResponse.json({ error: problem }, { status: 400 });
         }
         // A reboot only after the question XenCenter asks has been answered.
@@ -2088,7 +2094,7 @@ async function dispatch(request: NextRequest) {
         }
         const job = startVmMemoryChange(
           { poolId, address: host, port, useSsl, sessionRef, actor: auth.sub, role: auth.role, ip: clientIp(request) },
-          vmRefs.map((ref, i) => ({ ref, record: records[i] })),
+          vmRefs.map((ref, i) => ({ ref, record: records[i], floor: floors[i] })),
           values,
         );
         return NextResponse.json({ success: true, job }, { status: 202 });
@@ -2652,7 +2658,7 @@ async function dispatch(request: NextRequest) {
           await vmSetVCPUsAtStartup(host, port, useSsl, sessionRef, newVmRef, vcpus);
         }
         if (memoryBytes) {
-          await vmSetMemoryLimits(host, port, useSsl, sessionRef, newVmRef, memoryBytes, memoryBytes, memoryBytes, memoryBytes);
+          await vmSetNewVmMemory(host, port, useSsl, sessionRef, newVmRef, memoryBytes);
         }
         if (targetHostRef) {
           await vmSetAffinity(host, port, useSsl, sessionRef, newVmRef, targetHostRef);
@@ -3020,7 +3026,7 @@ async function dispatch(request: NextRequest) {
           await vmSetVCPUsAtStartup(host, port, useSsl, sessionRef, wzVmRef, wzVcpus);
         }
         if (wzMemory) {
-          await vmSetMemoryLimits(host, port, useSsl, sessionRef, wzVmRef, wzMemory, wzMemory, wzMemory, wzMemory);
+          await vmSetNewVmMemory(host, port, useSsl, sessionRef, wzVmRef, wzMemory);
         }
         if (wzHostRef) await vmSetAffinity(host, port, useSsl, sessionRef, wzVmRef, wzHostRef);
 

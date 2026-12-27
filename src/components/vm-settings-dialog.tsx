@@ -263,22 +263,8 @@ function CpuMemoryTab({ vm, conn, onSaved }: { vm: XenVM; conn: ConnInfo; onSave
         promises.push(apiCall(conn, { action: "vm_set_vcpus_startup", vmRef: vm.ref, value: vcpusStartup }));
       }
 
-      const newStaticMax = gibToBytes(parseFloat(memStaticMax));
-      const newDynMin = gibToBytes(parseFloat(memDynMin));
-      const newDynMax = gibToBytes(parseFloat(memDynMax));
-      const oldStaticMax = vm.memoryStaticMax;
-      const oldDynMin = vm.memoryDynamicMin;
-      const oldDynMax = vm.memoryDynamicMax;
-
-      if (newStaticMax !== oldStaticMax || newDynMin !== oldDynMin || newDynMax !== oldDynMax) {
-        promises.push(apiCall(conn, {
-          action: "vm_set_memory_limits",
-          vmRef: vm.ref,
-          staticMin: newDynMin, // static_min = dynamic_min is common practice
-          staticMax: newStaticMax,
-          dynMin: newDynMin,
-          dynMax: newDynMax,
-        }));
+      if (memChanged) {
+        promises.push(apiCall(conn, { action: "vm_set_memory_limits", vmRef: vm.ref, ...memory }));
       }
 
       await Promise.all(promises);
@@ -292,10 +278,15 @@ function CpuMemoryTab({ vm, conn, onSaved }: { vm: XenVM; conn: ConnInfo; onSave
 
   const vcpuMaxChanged = vcpusMax !== vm.vcpusMax;
   const vcpuStartupChanged = vcpusStartup !== vm.vcpusAtStartup;
+  // A field left as it was stands for the exact amount, not for the rounded one it shows.
+  const memBytes = (text: string, now: number) => (text === bytesToGiB(now) ? now : gibToBytes(parseFloat(text)));
+  const memory = {
+    staticMax: memBytes(memStaticMax, vm.memoryStaticMax),
+    dynMin: memBytes(memDynMin, vm.memoryDynamicMin),
+    dynMax: memBytes(memDynMax, vm.memoryDynamicMax),
+  };
   const memChanged =
-    gibToBytes(parseFloat(memStaticMax)) !== vm.memoryStaticMax ||
-    gibToBytes(parseFloat(memDynMin)) !== vm.memoryDynamicMin ||
-    gibToBytes(parseFloat(memDynMax)) !== vm.memoryDynamicMax;
+    memory.staticMax !== vm.memoryStaticMax || memory.dynMin !== vm.memoryDynamicMin || memory.dynMax !== vm.memoryDynamicMax;
   const hasChanges = vcpuMaxChanged || vcpuStartupChanged || memChanged;
 
   return (

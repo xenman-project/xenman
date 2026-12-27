@@ -171,6 +171,65 @@ check "not a VM (a control domain): refused" "400" \
 check "audited: each job's end, and the requests whose reboot was confirmed" "3 3" \
   "$(grep -c '"action":"vm_memory_change_finished","target[^}]*"outcome":"success"' "$DATA/audit.jsonl") $(grep -c 'reboot confirmed' "$DATA/audit.jsonl")"
 
+echo "=== a static minimum as large as the memory (VMs made by XenMan up to 1.0.8) ==="
+touch "$FX/memory-locked"
+rules() { "$NODE" --no-warnings --import "file://$FX/register.mjs" --input-type=module -e "
+const { ranges, initialState, basisOf, change, finalChange, settle } = await import('$REPO/src/lib/vm-memory-edit.ts');
+const G = 1024 ** 3, ctx = { dmcRestricted: false, ratioHvm: 0.25, ratioPv: 0.25, hostTotal: 512 * G, hostCommitted: 100 * G };
+const vm = (floor, power) => ({ ref: 'a', name: 'a', power, dynamicMin: 12 * G, tools: 'io', windows: true, maxMemAllowed: 1024 * G, hvm: true, staticMin: 12 * G, staticMinFloor: floor * G });
+const set = (floor, power, ...changes) => {
+  const v = vm(floor, power), row = { vms: [v], power, ballooning: true, used: 12 * G, staticMin: 12 * G, staticMax: 12 * G, dynamicMin: 12 * G, dynamicMax: 12 * G, editable: true, usesBallooning: false };
+  const b = basisOf(row, [v], ctx); let s = settle(b, initialState(row, ctx), 'GB');
+  for (const [f, n] of changes) s = change(b, s, f, n * G, 'GB');
+  const c = finalChange(b, s); return { r: ranges(b, s), c };
+};
+$1" 2>&1; }
+check "the dialog: down to the template's static minimum, as a range and as a fixed memory" "4 4" \
+  "$(rules 'const { r } = set(4, "Running"); console.log(r.dynMin.min / G, r.fixed.min / G);')"
+check "  without a template it stays at the VM's own" "12 12" "$(rules 'const { r } = set(12, "Running"); console.log(r.dynMin.min / G, r.fixed.min / G);')"
+check "  not below a quarter of the maximum" "3" "$(rules 'console.log(set(1, "Running").r.dynMin.min / G);')"
+check "  a lower minimum while it runs: asks for the reboot" "6 12 12 Changing the minimum memory of this VM will cause it to be rebooted." \
+  "$(rules 'const { c } = set(4, "Running", ["dynMin", 6]); console.log(c.dynamicMin / G, c.dynamicMax / G, c.staticMax / G, c.confirm);')"
+check "  halted: nothing to ask" "6 null" "$(rules 'const { c } = set(4, "Halted", ["dynMin", 6]); console.log(c.dynamicMin / G, c.confirm);')"
+check "  nothing changed: nothing asked" "12 null" "$(rules 'const { c } = set(4, "Running"); console.log(c.dynamicMin / G, c.confirm);')"
+x memory_overview '"vmRef":"OpaqueRef:vm-4"' >/dev/null
+check "web-02 is told both: its own 8 GiB, and the lowest of its templates, 2 GiB" "$((8*GiB)) $((2*GiB))" \
+  "$(field 'const v=d.vmRows[0].vms[0]; v.staticMin+" "+v.staticMinFloor' < $BODY)"
+check "to 3-8 GiB while it runs, not confirmed: refused" "409 web-02 would have to be rebooted" \
+  "$(memchange "\"vmRefs\":[$VM4],\"dynamicMin\":$((3*GiB)),\"dynamicMax\":$((8*GiB)),\"staticMax\":$((8*GiB))")"
+check "  below its template's: refused, also when confirmed" "400" \
+  "$(x vm_memory_change "\"vmRefs\":[$VM4],\"dynamicMin\":$GiB,\"dynamicMax\":$((8*GiB)),\"staticMax\":$((8*GiB)),\"confirmReboot\":true")"
+: > "$FX/calls.log"
+check "  confirmed: done" "202 done web-02:done" \
+  "$(memchange "\"vmRefs\":[$VM4],\"dynamicMin\":$((3*GiB)),\"dynamicMax\":$((8*GiB)),\"staticMax\":$((8*GiB)),\"confirmReboot\":true")"
+check "  the static minimum is the template's from now on" "clean_shutdown web-02|set_memory_limits web-02 $((2*GiB)) $((8*GiB)) $((3*GiB)) $((8*GiB))|start_on web-02" \
+  "$(grep -E '^(clean_shutdown|hard_shutdown|set_memory_limits|set_memory_dynamic_range|start_on|start) ' "$FX/calls.log" | paste -sd'|')"
+: > "$FX/calls.log"
+check "  so the next change needs no reboot" "202 done web-02:done|set_memory_dynamic_range web-02 $((2*GiB)) $((8*GiB))" \
+  "$(memchange "\"vmRefs\":[$VM4],\"dynamicMin\":$((2*GiB)),\"dynamicMax\":$((8*GiB)),\"staticMax\":$((8*GiB))")|$(grep -E '^(clean_|hard_|set_|start)' "$FX/calls.log" | paste -sd'|')"
+
+echo "=== Settings > CPU & Memory ==="
+limits() { local c; c=$(x vm_set_memory_limits "\"vmRef\":$1,\"dynMin\":$2,\"dynMax\":$3,\"staticMax\":$4"); echo "$c $(field 'd.error||"ok"' < $BODY)|$(grep '^set_memory' "$FX/calls.log" | paste -sd'|')"; : > "$FX/calls.log"; }
+: > "$FX/calls.log"
+check "a running VM takes a new range (it said VM_BAD_POWER_STATE)" "200 ok|set_memory_dynamic_range web-02 $((4*GiB)) $((8*GiB))" \
+  "$(limits "$VM4" $((4*GiB)) $((8*GiB)) $((8*GiB)))"
+check "  not below its static minimum: said plainly" "400 Dynamic Min cannot go below this VM's static minimum of 2 GiB while it runs. Shut the VM down first.|" \
+  "$(limits "$VM4" $GiB $((8*GiB)) $((8*GiB)))"
+check "  nor a new static maximum" "400 Static Max can only be changed when the VM is shut down|" "$(limits "$VM4" $((4*GiB)) $((6*GiB)) $((6*GiB)))"
+check "  nor amounts out of order, or none" "400 The memory must keep Dynamic Min ≤ Dynamic Max ≤ Static Max| 400 The memory amounts are not valid|" \
+  "$(limits "$VM4" $((9*GiB)) $((8*GiB)) $((8*GiB))) $(limits "$VM4" null $((8*GiB)) $((8*GiB)))"
+OLD='"OpaqueRef:vm-3"'
+check "a halted VM: a higher minimum leaves the static minimum alone" "200 ok|set_memory_limits old $((512*MiB)) $((2*GiB)) $((2*GiB)) $((2*GiB))" \
+  "$(limits "$OLD" $((2*GiB)) $((2*GiB)) $((2*GiB)))"
+check "  one below it takes it along" "200 ok|set_memory_limits old $((256*MiB)) $((1*GiB)) $((256*MiB)) $((1*GiB))" \
+  "$(limits "$OLD" $((256*MiB)) $GiB $GiB)"
+
+echo "=== a new VM ==="
+newvm() { local c; : > "$FX/calls.log"; c=$(x vm_create_wizard "\"templateRef\":\"OpaqueRef:tmpl-mem\",\"vmName\":\"$1\",\"vcpus\":2,\"memoryBytes\":$2,\"firmware\":\"uefi\",\"secureboot\":false"); echo "$c $(field 'd.error||d.success' < $BODY)|$(grep '^set_memory' "$FX/calls.log")"; }
+check "12 GiB: the static minimum stays the template's, as in XenCenter" "200 true|set_memory_limits new-01 $((2*GiB)) $((12*GiB)) $((12*GiB)) $((12*GiB))" "$(newvm new-01 $((12*GiB)))"
+check "  less than the template's: that much" "200 true|set_memory_limits new-02 $GiB $GiB $GiB $GiB" "$(newvm new-02 $GiB)"
+rm -f "$FX/memory-locked"
+
 echo "=== a host away ==="
 touch "$FX/h2-offline"
 check "no live metrics, no row" "200 xs-01" "$(x memory_overview) $(field 'd.hosts.map(h=>h.hostName).join(" ")' < $BODY)"

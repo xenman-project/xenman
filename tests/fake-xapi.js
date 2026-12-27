@@ -455,8 +455,16 @@ let inMemoryModel = false;
 // Static minimum 1 GiB (512 MiB for "old"); db-01 may only be shut down hard;
 // web-01 and web-02 have current VM Tools. VM.set_memory_limits and
 // set_memory_dynamic_range change these (memory-fails: set_memory_limits fails).
+// memory-locked: web-02 has a fixed 8 GiB and a static minimum as large, as
+// XenMan up to 1.0.8 made VMs. Its template has 2 GiB, a custom template made
+// of such a VM 8 GiB. Cloning the template gives a VM for the New VM wizard.
+const LABEL_ = "windows-10-64bit", TMPL_ = "OpaqueRef:tmpl-mem";
 const GiB_ = 1024 ** 3, MiB_ = 1024 ** 2;
 function memState() {
+  if (flag("memory-locked") && !st.memLocked) {
+    st.memLocked = true;
+    memState()["OpaqueRef:vm-4"] = { smin: 8 * GiB_, min: 8 * GiB_, max: 8 * GiB_, smax: 8 * GiB_, actual: 8 * GiB_, balloon: true };
+  }
   return (st.mem ??= {
     "OpaqueRef:vm-1": { smin: GiB_, min: 2 * GiB_, max: 4 * GiB_, smax: 8 * GiB_, actual: 4 * GiB_, balloon: true },
     "OpaqueRef:vm-4": { smin: GiB_, min: 2 * GiB_, max: 4 * GiB_, smax: 8 * GiB_, actual: 3 * GiB_, balloon: true },
@@ -473,6 +481,7 @@ function memoryVmRecord(r) {
   return { name_label: v.name, power_state: v.power, resident_on: v.resident, is_control_domain: Boolean(v.dom0), domid: v.dom0 ? "0" : "5",
     memory_overhead: String(v.dom0 ? 0 : 64 * MiB_), memory_static_min: String(m.smin), memory_dynamic_min: String(m.min), memory_dynamic_max: String(m.max),
     memory_static_max: String(m.smax), HVM_boot_policy: v.dom0 ? "" : "BIOS order",
+    ...(flag("memory-locked") && (r === "OpaqueRef:vm-4" || v.made) ? { reference_label: LABEL_ } : {}),
     // vm-tools (screenshots): guests as HVM, as XenServer reports them.
     ...(flag("vm-tools") && !v.dom0 ? { domain_type: "hvm" } : {}),
     allowed_operations: r === "OpaqueRef:vm-2" ? ["hard_shutdown", "start", "start_on"] : ["clean_shutdown", "hard_shutdown", "start", "start_on"],
@@ -669,6 +678,24 @@ function pvsModel(method, p) {
   return undefined;
 }
 
+// memory-locked: the New VM wizard from the template, as far as memory-test.sh takes it.
+function newVmModel(method, p) {
+  if (method === "Async.VM.clone" && p[1] === TMPL_) {
+    const made = `OpaqueRef:vm-made-${++st.n}`;
+    st.vms[made] = { name: p[2], power: "Halted", resident: "OpaqueRef:NULL", made: true };
+    memState()[made] = { smin: 2 * GiB_, min: 4 * GiB_, max: 4 * GiB_, smax: 4 * GiB_ };
+    return task(1, () => made);
+  }
+  if (!st.vms[p[1]]?.made) return undefined;
+  switch (method) {
+    case "Async.VM.provision": return task(1, () => "");
+    case "VM.get_VBDs": return [];
+    case "VM.get_other_config": case "VM.get_HVM_boot_params": case "VM.get_platform": return {};
+    case "VM.set_VCPUs_max": case "VM.set_VCPUs_at_startup": case "VM.set_HVM_boot_params": case "VM.set_platform": return "";
+  }
+  return undefined;
+}
+
 function memoryModel(method, p) {
   const GiB = GiB_, MiB = MiB_;
   const vm = memState();
@@ -691,8 +718,13 @@ function memoryModel(method, p) {
     }
     case "host_metrics.get_all_records":
       return Object.fromEntries(Object.keys(st.hosts).map((ref) => [`OpaqueRef:m${ref.slice(-1)}`, { memory_total: String(64 * GiB), memory_free: String(30 * GiB), live: live(ref) }]));
-    case "VM.get_all_records":
-      return Object.fromEntries(Object.keys(st.vms).map((r) => [r, memoryVmRecord(r)]));
+    case "VM.get_all_records": {
+      const tmpl = (name_label, gib) => ({ name_label, is_a_template: true, reference_label: LABEL_, power_state: "Halted", memory_static_min: String(gib * GiB) });
+      return {
+        ...Object.fromEntries(Object.keys(st.vms).map((r) => [r, memoryVmRecord(r)])),
+        ...(flag("memory-locked") ? { "OpaqueRef:tmpl-mem-own": tmpl("Our Windows 10", 8), [TMPL_]: tmpl("Windows 10 (64-bit)", 2) } : {}),
+      };
+    }
     case "VBD.get_all_records": return { "OpaqueRef:vbd-mem-3": { VM: "OpaqueRef:vm-3", VDI: "OpaqueRef:vdi-mem-3", type: "Disk" } };
     case "VDI.get_all_records": return { "OpaqueRef:vdi-mem-3": { name_label: "old disk", SR: "OpaqueRef:sr-mem-local2", missing: false, managed: true } };
     case "SR.get_all_records":
@@ -1833,6 +1865,8 @@ function rpc(method, p) {
     if (method === "VM.set_memory_limits") {
       log(`set_memory_limits ${st.vms[p[1]].name} ${p.slice(2).join(" ")}`);
       if (flag("memory-fails")) fail("INTERNAL_ERROR", "memory-fails");
+      // XAPI takes it for halted VMs only, whatever changes.
+      if (st.vms[p[1]].power !== "Halted") fail("VM_BAD_POWER_STATE", p[1], "halted", st.vms[p[1]].power.toLowerCase());
       setMemory(p[1], ...p.slice(2).map(Number));
       return "";
     }
@@ -1857,6 +1891,8 @@ function rpc(method, p) {
       return task(1, () => rpc("host.reboot", p));
     }
     if (method === "VM.hard_shutdown") { Object.assign(st.vms[p[1]], { power: "Halted", resident: "OpaqueRef:NULL" }); return ""; }
+    const made = flag("memory-locked") ? newVmModel(method, p) : undefined;
+    if (made !== undefined) return made;
     const extra = memoryModel(method, p);
     if (extra !== undefined) {
       let base = {};
@@ -2502,13 +2538,14 @@ function rpc(method, p) {
         return { status: "pending", progress: 0.4, name_label: t.name_label ?? "", created: t.created, resident_on: t.resident_on,
           other_config: t.other_config ?? {}, allowed_operations: ["cancel"] };
       }
-      try { const r = t.done(); t.final = { status: "success" }; return { status: "success", progress: 1, result: r ?? "" }; }
+      try { const r = t.done(); t.final = { status: "success" }; t.result = r ?? ""; return { status: "success", progress: 1, result: t.result }; }
       catch (e) {
         const error_info = Array.isArray(e) ? e : [String(e)];
         t.final = { status: "failure", error_info };
         return { status: "failure", progress: 1, error_info };
       }
     }
+    case "task.get_result": return st.tasks[h]?.result ?? "";
     // task-list: the pool's tasks as XAPI lists them (Recent Tasks); without
     // it none, as before (the event store would record them otherwise).
     case "task.get_all_records": {

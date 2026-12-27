@@ -832,6 +832,47 @@ export async function vmSetMemoryLimits(
   ]);
 }
 
+/**
+ * A new VM's fixed memory, as XenCenter's CreateVMAction sets it: the static
+ * minimum stays the template's (the clone has it), unless the VM gets less.
+ */
+export async function vmSetNewVmMemory(
+  host: string, port: number, useSsl: boolean,
+  sessionRef: string, vmRef: string, bytes: number,
+): Promise<void> {
+  const vm = await xenApiCall<Record<string, unknown>>(host, port, useSsl, "VM.get_record", [sessionRef, vmRef]);
+  const staticMin = Math.min(Number(vm.memory_static_min) || bytes, bytes);
+  await vmSetMemoryLimits(host, port, useSsl, sessionRef, vmRef, staticMin, bytes, bytes, bytes);
+}
+
+/**
+ * VM Settings: the memory limits of a VM. A halted VM takes all of them, and
+ * its static minimum only goes down with the minimum, never up; any other takes
+ * a new range only (VM.set_memory_limits would answer VM_BAD_POWER_STATE).
+ * Returns what is wrong with the amounts, or null when they are set.
+ */
+export async function vmChangeMemoryLimits(
+  host: string, port: number, useSsl: boolean,
+  sessionRef: string, vmRef: string,
+  staticMax: number, dynMin: number, dynMax: number,
+): Promise<string | null> {
+  if (![staticMax, dynMin, dynMax].every((n) => Number.isSafeInteger(n) && n > 0)) return "The memory amounts are not valid";
+  if (dynMin > dynMax || dynMax > staticMax) return "The memory must keep Dynamic Min ≤ Dynamic Max ≤ Static Max";
+  const vm = await xenApiCall<Record<string, unknown>>(host, port, useSsl, "VM.get_record", [sessionRef, vmRef]);
+  const staticMin = Number(vm.memory_static_min) || 0;
+  if (vm.power_state === "Halted") {
+    await vmSetMemoryLimits(host, port, useSsl, sessionRef, vmRef, Math.min(staticMin, dynMin), staticMax, dynMin, dynMax);
+    return null;
+  }
+  if (staticMax !== Number(vm.memory_static_max)) return "Static Max can only be changed when the VM is shut down";
+  if (dynMin < staticMin) {
+    const gib = (n: number) => `${Math.round((n / 1024 ** 3) * 10) / 10} GiB`;
+    return `Dynamic Min cannot go below this VM's static minimum of ${gib(staticMin)} while it runs. Shut the VM down first.`;
+  }
+  await xenApiCall(host, port, useSsl, "VM.set_memory_dynamic_range", [sessionRef, vmRef, String(dynMin), String(dynMax)]);
+  return null;
+}
+
 export async function vmAddTag(
   host: string, port: number, useSsl: boolean,
   sessionRef: string, vmRef: string, tag: string,
