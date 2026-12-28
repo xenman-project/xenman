@@ -112,7 +112,7 @@ export function VmGpuTab({ conn, vmRef, canEdit, onSaved }: { conn: HostConnecti
 
   return (
     <Card>
-      <CardContent className="space-y-4 pt-6 text-sm">
+      <CardContent className="space-y-4 text-sm">
         <p>{GPU_TEXTS.rubric}</p>
 
         <div className="overflow-x-auto rounded-md border">

@@ -155,7 +155,7 @@ export function MemoryEditDialog({
 
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
-      <DialogContent className={`overflow-hidden p-0 ${wizard ? "sm:max-w-4xl" : "sm:max-w-2xl"}`}>
+      <DialogContent className={`gap-0 overflow-hidden p-0 ${wizard ? "sm:max-w-4xl" : "sm:max-w-2xl"}`}>
         <DialogHeader className="border-b px-6 py-4">
           <DialogTitle>Memory Settings</DialogTitle>
         </DialogHeader>
