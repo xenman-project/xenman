@@ -47,7 +47,7 @@ server XENMAN_MAX_CONNECTIONS=5
 login $A admin admin >/dev/null
 req $A POST /api/auth/change-password "{\"currentPassword\":\"admin\",\"newPassword\":\"$PW\"}" >/dev/null
 login $A admin $PW >/dev/null; TOKEN=$(grep xenman-auth $A | awk '{print $7}')
-check "a host that cannot be read: answered and closed" "HTTP/1.1 400 Bad Request" "$(upgrade http://xn--0/ 8)"
+check "a host that cannot be read: answered and closed" "HTTP/1.1 400 Bad Request" "$(upgrade http://[/ 8)"
 check "  a port that is none, signed in" "HTTP/1.1 400 Bad Request" "$(upgrade http://x:99999/api/vnc-proxy 8 $TOKEN)"
 check "  more of them than connections allowed: still answering" 200 "$(curl -s -m 5 -o /dev/null -w '%{http_code}' $B/login)"
 check "any other upgrade as before" "HTTP/1.1 404 Not Found" "$(upgrade /nothing 1)"
@@ -57,7 +57,7 @@ $NODE - $PORT <<'JS'
 // From before XenMan listens until well after: the start is when an error would end it.
 const net = require("net"), port = process.argv[2], end = Date.now() + 4000;
 const go = () => { if (Date.now() > end) process.exit(0);
-  const s = net.connect(port, "127.0.0.1", () => s.write("GET http://xn--0/ HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"));
+  const s = net.connect(port, "127.0.0.1", () => s.write("GET http://[/ HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"));
   s.on("error", () => {}); s.on("close", () => setTimeout(go, 2)); s.resume(); };
 for (let i = 0; i < 4; i++) go();
 setTimeout(() => process.exit(0), 5000);
