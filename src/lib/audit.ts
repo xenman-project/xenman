@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import type { NextRequest } from "next/server";
+import { anonymousEntryAllowed } from "./audit-budget";
 import { verifyToken, COOKIE_NAME, type UserRole } from "./auth";
 
 const DATA_DIR = process.env.DATA_DIR || "/app/data";
@@ -153,6 +154,13 @@ export function auditRequest(
 ): void {
   const who = actorOf(request);
   const { actor, role, ...rest } = entry;
+  // Nobody signed in, and nothing came of it: anyone can cause these by the
+  // thousand, so only so many are kept (lib/audit-budget.ts).
+  if (who.actor === "-" && entry.outcome !== "success") {
+    const known = role !== undefined && role !== "-";
+    if (!anonymousEntryAllowed(clientIp(request), known, (ip, detail) =>
+      audit({ actor: "system", role: "-", ip, category: "system", action: "audit_limited", outcome: "success", detail }))) return;
+  }
   audit({
     ...rest,
     actor: actor ?? who.actor,

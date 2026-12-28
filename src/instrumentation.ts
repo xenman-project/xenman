@@ -2,7 +2,12 @@ export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     const { ensureJwtSecret, ensureAdminUser } = await import("@/lib/auth");
     ensureJwtSecret();
-    ensureAdminUser();
+    try {
+      ensureAdminUser();
+    } catch (err) {
+      // users.json is there but cannot be read: left as it is, for somebody to restore.
+      console.error(`[auth] ${err instanceof Error ? err.message : err}. Nobody can sign in until it is restored.`);
+    }
 
     // A restart is a gap in the audit trail — mark it so the gap is explained.
     const { audit } = await import("@/lib/audit");

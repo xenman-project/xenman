@@ -36,6 +36,11 @@ A disk moves to another storage repository while the VM keeps running.
 - **Several authenticator apps** – each user can add and remove their own 2FA apps under Settings > Account, also for a new or lost phone.
 
 ### Security
+- **Console recovery** – a password reset link requested before the recovery, or before the account's mail address changed, no longer works.
+- **Unreadable accounts file** – if XenMan cannot read its user accounts, sign-in stays closed until the file is restored. It no longer starts over with the default administrator.
+- **Entra ID sessions** – switching Entra ID off, or changing the tenant or app registration, ends its accounts' sessions for good.
+- **Audit log** – failed requests without a sign-in are only counted above a limit, so they cannot push out older entries.
+- **Console connections** – malformed requests and oversized messages can no longer block or stop XenMan.
 - **Code scanning findings** – 2FA recovery codes drawn evenly, and address checks in the settings that no longer slow down on crafted input.
 - **Console connection library** – updated to ws 8.23.4, which closes a denial of service by signed-in users (GHSA-37g9-w4hg-h9qr). Other bundled packages updated as well.
 

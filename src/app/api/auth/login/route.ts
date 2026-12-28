@@ -4,6 +4,7 @@ import {
   verifyCredentials,
   signToken,
   mustChangePassword,
+  UsersFileError,
 } from "@/lib/auth";
 import { SESSION_SECONDS, setAuthCookie, viaHttps } from "@/lib/auth-cookie";
 import { startLoginSession } from "@/lib/login-sessions";
@@ -131,7 +132,14 @@ export async function POST(request: NextRequest) {
     });
 
     return response;
-  } catch {
+  } catch (err) {
+    if (err instanceof UsersFileError) {
+      console.error(`[auth] ${err.message}`);
+      return NextResponse.json(
+        { error: "XenMan cannot read its user accounts. Nobody can sign in until the file is restored. The server log has the details." },
+        { status: 500 },
+      );
+    }
     return NextResponse.json(
       { error: "Internal server error" },
       { status: 500 },

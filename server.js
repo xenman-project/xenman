@@ -11,7 +11,6 @@ const fs = require("fs");
 const path = require("path");
 const nodeCrypto = require("crypto");
 const { execSync, spawnSync } = require("child_process");
-const { parse } = require("url");
 const { WebSocketServer } = require("ws");
 const { handleVncUpgrade } = require("./vnc-proxy");
 
@@ -155,6 +154,8 @@ function signedInUser(token) {
   if (user.sso) {
     const sso = readJsonCached(path.join(DATA_DIR, "sso.json"));
     if (!(sso && sso.enabled === true && sso.tenantId && sso.clientId && sso.clientSecret && sso.address)) return null;
+    // Nor does an account of another tenant than the one set up now.
+    if (String(user.sso.tid).toLowerCase() !== String(sso.tenantId).toLowerCase()) return null;
   }
   // As lib/twofactor-policy.ts: covered by the two-factor policy and not set up yet
   // (not an Entra ID account: its second factor is Entra's).
@@ -352,7 +353,18 @@ function watchTlsFiles(httpsServer) {
 // transportOk: whether the connection came in a way a console may use (see overHttp).
 function createUpgradeHandler(wss, transportOk) {
   return (req, socket, head) => {
-    const { pathname } = parse(req.url);
+    // Gone while it is being answered: nothing to do, and no reason to stop XenMan.
+    socket.on("error", () => {});
+    // Read before anyone is signed in, and it need not be a URL at all: what
+    // cannot be read is answered and closed like everything else that is no console.
+    let pathname;
+    try {
+      pathname = new URL(req.url, "http://localhost").pathname;
+    } catch {
+      socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     if (pathname === "/api/vnc-proxy") {
       if (!transportOk(req)) {
         socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
@@ -383,6 +395,8 @@ function createUpgradeHandler(wss, transportOk) {
       // The actor comes from the verified token, never from the request: the
       // viewer list is only worth anything if the names in it are trustworthy.
       wss.handleUpgrade(req, socket, head, (ws) => {
+        // Before anything else: a message over the limit is an error, too.
+        ws.on("error", () => {});
         const open = { ws, token, req };
         openConsoles.add(open);
         ws.on("close", () => openConsoles.delete(open));
@@ -397,9 +411,15 @@ function createUpgradeHandler(wss, transportOk) {
   };
 }
 
+// A console sends keys, pointer moves and clipboard text, at most 10 KB at once
+// (noVNC's send buffer). A larger message closes that console: reading one of
+// many megabytes along would take the memory everybody's XenMan runs in.
+const MAX_CONSOLE_MESSAGE = 256 * 1024;
+
 function newWss() {
   return new WebSocketServer({
     noServer: true,
+    maxPayload: MAX_CONSOLE_MESSAGE,
     handleProtocols: (protocols) =>
       protocols.has("binary") ? "binary" : false,
   });

@@ -48,4 +48,25 @@ check "the owner sets a new password" 200 "$(curl -s -o /dev/null -w '%{http_cod
 check "  the earlier session is refused" 401 "$(me /var/tmp/cr-new)"
 check "  audited with the sign-ins it ended" true "$($NODE -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse); console.log(/earlier sign-in\(s\) ended/.test(l.filter(x=>x.action==="invite_accepted").pop().detail))' $D/audit.jsonl)"
 
+echo "=== a reset link from before ==="
+# As "Forgot password" leaves it in users.json; the mail itself is not needed.
+RL=0123456789abcdef0123456789abcdef
+plant() { $NODE -e 'const fs=require("fs"),f=process.argv[1],l=JSON.parse(fs.readFileSync(f));const u=l.find(x=>x.username==="admin");u.resetToken=process.argv[2];u.resetTokenExpiry=new Date(Date.now()+36e5).toISOString();if(process.argv[3])u.email=process.argv[3];fs.writeFileSync(f,JSON.stringify(l,null,2))' $D/users.json $RL "${1:-}"; }
+useit() { curl -s -o /dev/null -w '%{http_code}' -X POST $B/api/auth/reset-password $J -d "{\"token\":\"$RL\",\"password\":\"Intruder-Pass-33\"}"; }
+shown() { curl -s -o /dev/null -w '%{http_code}' "$B/api/auth/reset-password?token=$RL"; }
+invite() { curl -s -o /dev/null -w '%{http_code}' -X POST $B/api/auth/invite $J -d "{\"token\":\"$TOKEN\",\"password\":\"$1\"}"; }
+plant; check "it is valid until the recovery" 200 "$(shown)"
+TOKEN=$(DATA_DIR=$D $NODE $REPO/appliance/reset-admin.js reset admin)
+check "after it: neither shown nor accepted" "400 400" "$(shown) $(useit)"
+plant
+check "  nor put back by an older console script" "400 400" "$(shown) $(useit)"
+check "the console's link still works" 200 "$(invite Meadow-Fern-6612)"
+check "  and the earlier one does not come back with the password" "400 400" "$(shown) $(useit)"
+curl -s -c /var/tmp/cr-new -X POST $B/api/auth/login $J -d '{"username":"admin","password":"Meadow-Fern-6612"}' >/dev/null
+mail() { curl -s -o /dev/null -w '%{http_code}' -b /var/tmp/cr-new -X PUT $B/api/auth/users/admin $J -d "{\"email\":\"$1\"}"; }
+plant wrong@example.org
+check "the address saved unchanged: a link stays valid" "200 200" "$(mail wrong@example.org) $(shown)"
+check "another address: the link sent to the one before is void" "200 400 400" "$(mail owner@example.org) $(shown) $(useit)"
+plant; check "without either, a link sets the password as before" 200 "$(useit)"
+
 echo; echo "$pass passed, $fail failed"; exit $fail

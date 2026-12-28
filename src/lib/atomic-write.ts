@@ -3,10 +3,8 @@
 // Every configuration file XenMan owns is rewritten in full on each change:
 // users.json, hosts.json, smtp.json, events-mark.json. A plain writeFileSync
 // truncates the target first and then fills it, so an interrupted write leaves
-// a valid, shorter, wrong file. For users.json that failure is silent and
-// total: loadUsers() catches the parse error and returns [], ensureAdminUser()
-// sees no users and recreates admin/admin, and every account and pool grant is
-// gone without an error message anywhere.
+// a valid, shorter, wrong file. For users.json that failure is total: no
+// account can be read from it, and nobody signs in until it is restored.
 //
 // The fix is the usual one: write a temporary file beside the target, flush it,
 // then rename over the target. Rename within a directory is atomic on both

@@ -137,7 +137,26 @@ check "off" 200 "$(req $A PUT /api/sso-config "{\"enabled\":false,\"tenantId\":\
 check "  the Entra account's session ends" 401 "$(req $U GET /api/auth/me)"
 check "  its console too" true "$(r=$(wsauth $U); [[ "$r" == *401* ]] && echo true || echo "$r")"
 check "  no way there or back" "404 404" "$(req /var/tmp/sso-z GET /api/auth/sso/start) $(req /var/tmp/sso-z GET '/api/auth/sso/callback?code=x&state=y')"
+check "  its record is gone, not only refused" 0 "$($NODE -pe 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).filter(s=>s.user==="alice@contoso.example").length' $D/sessions.json)"
 check "  passwords for everyone again" 200 "$(login $O op1 Maple-Root-0001)"
+on() { req $A PUT /api/sso-config "{\"enabled\":true,\"tenantId\":\"$1\",\"clientId\":\"$2\",\"address\":\"$B\"}"; }
+
+echo "=== Switched on again, another tenant ==="
+check "on again: the session from before stays over" "200 401 true" "$(on $T $C) $(req $U GET /api/auth/me) $(r=$(wsauth $U); [[ "$r" == *401* ]] && echo true || echo "$r")"
+rm -f $U
+check "  a new sign-in works" "/ 200" "$(sso $U) $(req $U GET /api/auth/me)"
+check "saved without a change: it stays signed in" "200 200" "$(on $T $C) $(req $U GET /api/auth/me)"
+cp $D/sessions.json /var/tmp/sso-sessions.json
+check "another tenant: over" "200 401" "$(on 22222222-2222-3333-4444-555555555555 $C) $(req $U GET /api/auth/me)"
+check "  audited, with the sign-in it ended" "admin true" "$(audit '(e=>e.actor+" "+/1 Entra ID sign-in\(s\) ended/.test(e.detail))(l.filter(e=>e.action==="sso_config_saved").pop())')"
+cp /var/tmp/sso-sessions.json $D/sessions.json
+check "  its record put back: refused all the same, at the console too" "401 true" "$(req $U GET /api/auth/me) $(r=$(wsauth $U); [[ "$r" == *401* ]] && echo true || echo "$r")"
+check "  back to the first tenant with that record: it would count" "200" "$(on $T $C >/dev/null; cp /var/tmp/sso-sessions.json $D/sessions.json; req $U GET /api/auth/me)"
+check "another app registration: over" "200 401" "$(on $T bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee) $(req $U GET /api/auth/me)"
+long=$($NODE -pe '"%01".repeat(2100)')
+curl -s -o /dev/null -c $U $B/api/auth/sso/start; st=$(tail -1 $FX/authorize.log >/dev/null; curl -s -o /dev/null -w '%{redirect_url}' -b $U -c $U $B/api/auth/sso/start | sed 's/.*[?&]state=\([^&]*\).*/\1/')
+curl -s -o /dev/null -b $U "$B/api/auth/sso/callback?state=$st&error=x&error_description=$long"
+check "a long error in the answer: cut in the audit log" true "$(audit '(e=>/via Microsoft Entra ID: x: /.test(e.detail)&&JSON.stringify(e).length<700)(l.at(-1))')"
 check "the settings changes audited" true "$(audit 'l.filter(e=>e.action==="sso_config_saved").length>=4')"
 
 echo; echo "$pass passed, $fail failed"

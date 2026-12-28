@@ -9,7 +9,7 @@ import { passwordProblem } from "./password-policy";
 import { seal, unseal } from "./secret-box";
 import { matchTotp, newRecoveryCodes, newTotpSecret, normalizeRecoveryCode } from "./totp";
 import { readTwoFactorPolicy, twoFactorRequiredFor } from "./twofactor-policy";
-import { ssoActive } from "./sso-config";
+import { readSsoConfig, ssoActive } from "./sso-config";
 import type { VmColumn } from "./vm-columns";
 
 const DATA_DIR = process.env.DATA_DIR || "/app/data";
@@ -173,32 +173,39 @@ export function ensureJwtSecret(): string {
   return secret;
 }
 
+/** users.json is there but cannot be read: nobody can sign in, and nothing may be written over it. */
+export class UsersFileError extends Error {}
+
+/**
+ * The accounts. None only when there is no users.json yet: a file that is there
+ * and cannot be read (its rights, a damaged file) is an error, or the first
+ * start would seem to be now, with admin/admin in place of every account.
+ */
 function loadUsers(): StoredUser[] {
+  ensureDataDir();
+  let users: StoredUser[];
   try {
-    ensureDataDir();
-    if (!fs.existsSync(USERS_FILE)) return [];
-    const raw = fs.readFileSync(USERS_FILE, "utf-8");
-    const users = JSON.parse(raw) as StoredUser[];
-    let needsSave = false;
-    for (const u of users) {
-      if (!u.role) {
-        u.role = "admin";
-        needsSave = true;
-      }
-    }
-    if (needsSave) saveUsers(users);
-    return users;
-  } catch {
-    return [];
+    users = JSON.parse(fs.readFileSync(USERS_FILE, "utf-8"));
+    if (!Array.isArray(users)) throw new Error("not a list of accounts");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw new UsersFileError(`${USERS_FILE} cannot be read: ${err instanceof Error ? err.message : String(err)}`);
   }
+  let needsSave = false;
+  for (const u of users) {
+    if (!u.role) {
+      u.role = "admin";
+      needsSave = true;
+    }
+  }
+  if (needsSave) saveUsers(users);
+  return users;
 }
 
 function saveUsers(users: StoredUser[]) {
   ensureDataDir();
-  // Atomic on purpose. A truncated users.json is not a partial loss: loadUsers()
-  // below catches the parse error and returns [], ensureAdminUser() then sees no
-  // users and recreates admin/admin, and every account and pool grant is gone
-  // with nothing logged anywhere.
+  // Atomic on purpose: from a truncated users.json no account can be read, and
+  // nobody signs in until it is restored.
   // Password hashes and reset tokens: readable by XenMan only.
   writeFileAtomic(USERS_FILE, JSON.stringify(users, null, 2), 0o600);
 }
@@ -275,7 +282,11 @@ export function verifyToken(token: string): TokenPayload | null {
     const user = usersForCheck().find((u) => u.username.toLowerCase() === payload.sub!.toLowerCase());
     if (!user || (!user.passwordHash && !user.sso)) return null;
     // Entra ID switched off: its accounts' sign-ins end with it.
-    if (user.sso && !ssoActive()) return null;
+    // So do those of another tenant than the one set up now.
+    if (user.sso) {
+      const sso = readSsoConfig();
+      if (!ssoActive(sso) || user.sso.tid.toLowerCase() !== sso.tenantId.toLowerCase()) return null;
+    }
     const pwc = Boolean(payload.pwc || user.mustChangePassword);
     // Entra ID accounts: their second factor is Entra's business.
     const tfe = !user.sso && !user.totp && twoFactorRequiredFor(user.role, readTwoFactorPolicy());
@@ -398,8 +409,7 @@ export function acceptInvite(
   }
   user.passwordHash = bcrypt.hashSync(password, BCRYPT_ROUNDS);
   delete user.mustChangePassword; // a password of their own choosing
-  delete user.inviteToken;
-  delete user.inviteTokenExpiry;
+  dropPasswordLinks(user);
   saveUsers(users);
   return { success: true };
 }
@@ -511,6 +521,11 @@ export function updateUserEmail(
     (u) => u.username.toLowerCase() === username.toLowerCase(),
   );
   if (!user) return { success: false, error: "User not found" };
+  // A reset link sent to the address before is no longer theirs to use.
+  if ((user.email ?? "") !== email) {
+    delete user.resetToken;
+    delete user.resetTokenExpiry;
+  }
   user.email = email;
   saveUsers(users);
   return { success: true };
@@ -553,9 +568,15 @@ export function generateResetToken(usernameOrEmail: string): { success: boolean;
   return { success: true, token, email: user.email, username: user.username };
 }
 
+/**
+ * The account a reset link is for. None without a password: it was cleared on
+ * the appliance console, and only the link shown there sets a new one.
+ */
+const resetUser = (users: StoredUser[], token: string) => users.find((u) => u.resetToken === token && u.passwordHash);
+
 export function getResetUser(token: string): { username: string } | null {
   const users = loadUsers();
-  const user = users.find((u) => u.resetToken === token);
+  const user = resetUser(users, token);
   if (!user) return null;
   if (user.resetTokenExpiry && new Date(user.resetTokenExpiry) < new Date()) return null;
   return { username: user.username };
@@ -563,7 +584,7 @@ export function getResetUser(token: string): { username: string } | null {
 
 export function acceptResetToken(token: string, password: string): { success: boolean; error?: string; username?: string } {
   const users = loadUsers();
-  const user = users.find((u) => u.resetToken === token);
+  const user = resetUser(users, token);
   if (!user) return { success: false, error: "Invalid or expired reset link" };
   if (user.resetTokenExpiry && new Date(user.resetTokenExpiry) < new Date()) {
     return { success: false, error: "Reset link has expired. Please request a new one." };

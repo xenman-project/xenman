@@ -5,6 +5,7 @@
 //                             round trip); prints "pictures <n>"
 //     cut <bytes>             clipboard text in four pieces while pictures
 //                             flow; prints "md5 <hash>"
+//     big <bytes>             one message of that size, of 4-byte units
 //     garbage                 a message type nobody knows; prints "sent 8"
 //     stall <secs>            stops reading after the first request
 //     ping <secs>             prints "pings <n>"
@@ -100,6 +101,10 @@ function start() {
     setTimeout(() => (quiet = true), 290);
     [0, 1, 2, 3].forEach((i) => setTimeout(() => ws.send(msg.subarray(i * q, (i + 1) * q)), 300 + i * 80));
     setTimeout(() => done(`md5 ${crypto.createHash("md5").update(text).digest("hex")}`), 1200);
+  } else if (what === "big") {
+    quiet = true;
+    ws.send(Buffer.alloc(Number(a1), Buffer.from([250, 0, 0, 0])));
+    setTimeout(() => done("still open"), 8000);
   } else if (what === "garbage") {
     answer(20);
     setTimeout(() => {

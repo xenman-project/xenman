@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireRole } from "@/lib/api-auth";
 import { auditRequest } from "@/lib/audit";
+import { listUsers } from "@/lib/auth";
 import { testTenant } from "@/lib/entra-oidc";
+import { endUserSessions } from "@/lib/login-sessions";
 import { configuredUrl } from "@/lib/public-url";
 import { parseSsoConfig, readSsoConfig, saveSsoConfig, ssoConfigView } from "@/lib/sso-config";
+import { removeSessionsForActor } from "@/lib/xen-sessions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -37,7 +40,21 @@ export async function PUT(request: NextRequest) {
   if (before.clientSecret !== c.clientSecret) changes.push("new client secret");
   if (before.address !== c.address) changes.push(`address ${c.address || "(none)"}`);
   if (before.localAdminsOnly !== c.localAdminsOnly) changes.push(c.localAdminsOnly ? "password sign-in for administrators only" : "password sign-in for everyone");
+  // Signed in through the registration before: over, at the pools too. Otherwise
+  // they would count again once Entra ID is switched on again.
+  let ended = 0;
+  if (before.enabled !== c.enabled || before.tenantId !== c.tenantId || before.clientId !== c.clientId) {
+    for (const u of listUsers()) {
+      if (!u.sso) continue;
+      ended += endUserSessions(u.username);
+      removeSessionsForActor(u.username);
+    }
+  }
+  if (ended) changes.push(`${ended} Entra ID sign-in(s) ended`);
   auditRequest(request, {
+    // Named here: the administrator's own sign-in may be among them.
+    actor: auth.payload.sub,
+    role: auth.payload.role,
     category: "config",
     action: "sso_config_saved",
     target: "Microsoft Entra ID",

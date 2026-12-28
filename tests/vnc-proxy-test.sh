@@ -127,6 +127,10 @@ echo "=== a message XenMan does not know ==="
 check "passed on" "sent 8" "$(client garbage)"
 check "  as it was, and nothing added after it" "unknown 99|garbage 8" "$(grep -E 'unknown|garbage' $R | tail -2 | tr '\n' '|' | sed 's/|$//')"
 
+echo "=== a message far too large ==="
+check "24 MB at once: that console is closed" "close 1009" "$(client big 25165824 | cut -c1-10)"
+check "  XenMan runs on, and opens the next" "true pictures" "$(kill -0 $P 2>/dev/null && echo true) $(client rate 1 20 | awk '{print $1}')"
+
 echo "=== keepalive ==="
 client ping 3 > /var/tmp/vp-ping.out &
 CPID=$!

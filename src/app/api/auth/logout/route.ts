@@ -6,15 +6,18 @@ import { endLoginSession } from "@/lib/login-sessions";
 import { removeSessionsForLogin } from "@/lib/xen-sessions";
 
 export async function POST(request: NextRequest) {
-  // Read the actor before the cookie is cleared.
-  auditRequest(request, {
-    category: "auth",
-    action: "logout",
-    outcome: "success",
-  });
+  // Anyone may ask for this: only somebody who was signed in has signed out.
+  const session = authenticateRequest(request);
+  if (session) {
+    auditRequest(request, {
+      category: "auth",
+      action: "logout",
+      outcome: "success",
+    });
+  }
 
   // Ended here, not only forgotten by this browser: a copy of the cookie is worthless after.
-  const sid = authenticateRequest(request)?.sid;
+  const sid = session?.sid;
   endLoginSession(sid);
   // And the pools' sessions this sign-in opened, at the pools too (lib/xen-sessions.ts).
   removeSessionsForLogin(sid);

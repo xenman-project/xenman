@@ -44,8 +44,10 @@ export async function GET(request: NextRequest) {
   // The user cancelled, or Entra refused (not assigned to the app, Conditional Access ...).
   const entraError = q.get("error");
   if (entraError) {
-    const why = String(q.get("error_description") ?? "").split(/\r?\n/)[0];
-    return fail("denied", `${entraError}${why ? `: ${why}` : ""}`, ANONYMOUS, false);
+    // From the address bar, so anybody's text: one line, and not a long one.
+    const line = (text: string, max: number) => text.split(/\r?\n/)[0].replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, max);
+    const why = line(q.get("error_description") ?? "", 300);
+    return fail("denied", `${line(entraError, 100)}${why ? `: ${why}` : ""}`, ANONYMOUS, false);
   }
   const code = q.get("code");
   if (!code) return fail("state", "no code in the answer");

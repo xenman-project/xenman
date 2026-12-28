@@ -89,6 +89,9 @@ try {
     if (!user) throw new Error(`no administrator named ${name}`);
     const t = token();
     user.passwordHash = "";
+    // A reset link asked for before could set the password again: gone as well.
+    delete user.resetToken;
+    delete user.resetTokenExpiry;
     user.inviteToken = t;
     user.inviteTokenExpiry = new Date(Date.now() + VALID_MS).toISOString();
     dw.writeFile(USERS, JSON.stringify(users, null, 2), { mode: 0o600, ownerOf: DATA_DIR });
