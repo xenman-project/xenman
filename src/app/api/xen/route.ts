@@ -70,8 +70,6 @@ import {
   poolRetrieveWlbConfiguration,
   poolSendWlbConfiguration,
   poolRetrieveWlbRecommendations,
-  poolAddToOtherConfig,
-  poolRemoveFromOtherConfig,
   taskGetRecord,
   taskGetResult,
   vmCloneAsync,
@@ -177,6 +175,7 @@ import {
 } from "@/lib/xen-network-actions";
 import { mayAccessHost } from "@/lib/pool-access";
 import { EMPTY_FOLDERS, EMPTY_FOLDERS_SEPARATOR, folderPath, parseEmptyFolders } from "@/lib/folders";
+import { changeEmptyFolders, FolderRefused, moveToFolder, renameFolder } from "@/lib/folder-actions";
 import { buildHostNetworking } from "@/lib/xen-networking";
 import { grantConsole, lookupSession, registerSession, removeSession, xapiRefOf } from "@/lib/xen-sessions";
 import { drainPumps, stopPump, type PumpSpec } from "@/lib/xen-event-pump";
@@ -1418,12 +1417,18 @@ async function dispatch(request: NextRequest) {
       }
 
       case "vm_set_folder": {
-        const folder = folderPath(body.folder);
-        try { await vmRemoveFromOtherConfig(host, port, useSsl, sessionRef, vmRef, "folder"); } catch { /* key may not exist */ }
-        if (folder) {
-          await vmAddToOtherConfig(host, port, useSsl, sessionRef, vmRef, "folder", folder);
+        // One VM, or several chosen in the VM list.
+        const refs: unknown[] = vmRef ? [vmRef] : Array.isArray(body.vmRefs) ? body.vmRefs : [];
+        if (!refs.length || refs.length > 2000 || !refs.every(isXenRef)) return NextResponse.json({ error: "No VMs chosen" }, { status: 400 });
+        const call = <T,>(method: string, params: unknown[]) => xenApiCall<T>(host, port, useSsl, method, [sessionRef, ...params]);
+        try {
+          const { moved, failed } = await moveToFolder(call, refs as string[], body.folder);
+          if (!moved && failed.length) return NextResponse.json({ error: failed[0].error }, { status: 409 });
+          return NextResponse.json({ success: true, moved, failed, ...(failed.length ? { auditNote: `${failed.length} of ${refs.length} failed: ${failed[0].error}` } : {}) });
+        } catch (err) {
+          if (err instanceof FolderRefused) return NextResponse.json({ error: err.message }, { status: err.status });
+          throw err;
         }
-        return NextResponse.json({ success: true });
       }
 
       case "pool_set_empty_folders": {
@@ -1435,14 +1440,20 @@ async function dispatch(request: NextRequest) {
         if ((!add && !remove) || add.includes(EMPTY_FOLDERS_SEPARATOR)) {
           return NextResponse.json({ error: "Not a folder name" }, { status: 400 });
         }
-        const oc = await xenApiCall<Record<string, string>>(host, port, useSsl, "pool.get_other_config", [sessionRef, poolRef]);
-        const next = parseEmptyFolders(oc[EMPTY_FOLDERS]).filter((p) => p !== remove);
-        if (add && !next.includes(add)) next.push(add);
-        const value = next.join(EMPTY_FOLDERS_SEPARATOR);
-        if (value === (oc[EMPTY_FOLDERS] ?? "")) return NextResponse.json({ success: true });
-        if (oc[EMPTY_FOLDERS] !== undefined) await poolRemoveFromOtherConfig(host, port, useSsl, sessionRef, poolRef, EMPTY_FOLDERS);
-        if (value) await poolAddToOtherConfig(host, port, useSsl, sessionRef, poolRef, EMPTY_FOLDERS, value);
+        const call = <T,>(method: string, params: unknown[]) => xenApiCall<T>(host, port, useSsl, method, [sessionRef, ...params]);
+        await changeEmptyFolders(call, poolRef, (paths) => [...paths.filter((p) => p !== remove), ...(add ? [add] : [])]);
         return NextResponse.json({ success: true });
+      }
+
+      case "pool_rename_folder": {
+        const call = <T,>(method: string, params: unknown[]) => xenApiCall<T>(host, port, useSsl, method, [sessionRef, ...params]);
+        try {
+          const done = await renameFolder(call, body.folder, body.name);
+          return NextResponse.json({ success: true, ...done, auditNote: `${done.moved} object${done.moved === 1 ? "" : "s"} moved` });
+        } catch (err) {
+          if (err instanceof FolderRefused) return NextResponse.json({ error: err.message }, { status: err.status });
+          throw err;
+        }
       }
 
       case "vdi_resize": {
@@ -3945,6 +3956,8 @@ interface XenActionFields {
   vlan?: unknown;
   mtu?: unknown;
   changes?: unknown;
+  // A folder to rename.
+  folder?: unknown;
   interfaces?: unknown;
   confirmStorage?: unknown;
   mode?: unknown;
@@ -4072,6 +4085,16 @@ function auditDetail(f: XenActionFields): string | undefined {
       parts.push(`mode=${String(f.mode)}`, `mtu=${String(f.mtu)}`);
       if (Array.isArray(f.pifRefs)) parts.push(`nics=${f.pifRefs.length}`);
     }
+  }
+  if (f.action === "vm_set_folder") {
+    parts.push(`folder=${folderPath(f.folder).slice(0, 300) || "none"}`);
+    if (!f.vmRef && Array.isArray(f.vmRefs)) {
+      const names = f.vmRefs.slice(0, 10).map((r) => describeRef("VM", typeof r === "string" ? r : undefined) ?? String(r).slice(0, 100));
+      parts.push(`VMs: ${names.join(", ")}${f.vmRefs.length > 10 ? `, … (${f.vmRefs.length})` : ""}`);
+    }
+  }
+  if (f.action === "pool_rename_folder") {
+    parts.push(`folder=${String(f.folder).slice(0, 300)}, name=${String(f.name).slice(0, 300)}`);
   }
   if (f.action === "network_update" && f.changes && typeof f.changes === "object") {
     const e = Object.entries(f.changes as Record<string, unknown>);
@@ -4347,7 +4370,7 @@ export async function POST(request: NextRequest) {
 
   // What a new iSCSI SR became (formatted or reattached) only the action knows; it says so in its answer.
   let note: string | undefined;
-  if (outcome === "success" && (action === "sr_iscsi_create" || action.startsWith("vmss_") || action === "vm_set_snapshot_schedule" || action === "perfmon_set" || action === "alert_mail_set")) {
+  if (outcome === "success" && (action === "sr_iscsi_create" || action.startsWith("vmss_") || action === "vm_set_snapshot_schedule" || action === "vm_set_folder" || action === "pool_rename_folder" || action === "perfmon_set" || action === "alert_mail_set")) {
     try {
       const answer = (await response.clone().json()) as { auditNote?: unknown };
       if (typeof answer.auditNote === "string") note = answer.auditNote;

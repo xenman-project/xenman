@@ -1,10 +1,11 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, CircleDot, Loader2, Monitor, Pause, Play, Power, RotateCcw, Search, Square, Terminal } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, CircleDot, Folder, FolderOpen, Loader2, Monitor, Pause, Play, Power, RotateCcw, Search, Square, Terminal } from "lucide-react";
 import type { HostConnection, VmPowerState, XenVM } from "@/lib/types";
 import { useTheme } from "@/context/theme-context";
 import { useXen } from "@/context/xen-context";
+import { folderPath, foldersOf } from "@/lib/folders";
 import { openVmConsole } from "@/lib/open-vm-console";
 import { compareToolsVersions, newestTools, olderTools, shortOs } from "@/lib/vm-usage";
 import { DEFAULT_VM_COLUMNS, VM_COLUMNS, VM_COLUMN_LABELS, type VmColumn } from "@/lib/vm-columns";
@@ -108,8 +109,8 @@ const share = (v: number) => Math.min(100, Math.max(0, Math.round(v)));
 
 /**
  * A pool's or a host's VMs: searched, sorted, with their current load, and with
- * XenCenter's multiple selection: tick VMs (or all) and start, shut down or
- * reboot them together -- each a vm_power of its own, so each is checked,
+ * XenCenter's multiple selection: tick VMs (or all) and move them to a folder,
+ * or start, shut down or reboot them together -- each a vm_power of its own, so each is checked,
  * audited and listed in Recent Tasks as one. A VM's own row has the same, and
  * its console.
  */
@@ -132,7 +133,7 @@ export function VmTable({
   /** Said when there are no VMs. */
   empty: string;
 }) {
-  const { selectVm, refreshHost } = useXen();
+  const { state, selectVm, refreshHost } = useXen();
   const { usage, missing, tools, published } = useVmUsage(conn, xenHostRef);
   const [search, setSearch] = useState("");
   const [onHost, setOnHost] = useState(ALL_HOSTS);
@@ -143,7 +144,8 @@ export function VmTable({
   const lastClicked = useRef<string | null>(null);
   const [confirm, setConfirm] = useState<{ action: Action; vms: XenVM[] } | null>(null);
   const [force, setForce] = useState(false);
-  const [progress, setProgress] = useState<{ action: Action; done: number; total: number } | null>(null);
+  /** What is being done to several VMs right now, as said to the user. */
+  const [progress, setProgress] = useState<string | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
 
@@ -272,7 +274,9 @@ export function VmTable({
   async function run(action: Action, targets: XenVM[]) {
     setConfirm(null);
     setResult(null);
-    setProgress({ action, done: 0, total: targets.length });
+    let done = 0;
+    const tell = () => setProgress(`${ACTIONS[action].doing} ${done} of ${targets.length}`);
+    tell();
     const failed: string[] = [];
     let next = 0;
     const one = async () => {
@@ -311,7 +315,8 @@ export function VmTable({
         } catch {
           failed.push(`${vm.nameLabel} (no response)`);
         }
-        setProgress((p) => (p ? { ...p, done: p.done + 1 } : p));
+        done++;
+        tell();
       }
     };
     await Promise.all(Array.from({ length: Math.min(PARALLEL, targets.length) }, one));
@@ -325,6 +330,52 @@ export function VmTable({
         : `${ACTIONS[action].label}: ${ok} of ${targets.length} done.${failed.length ? ` Failed: ${failed.join(", ")}.` : ""}`,
     );
     if (!failed.length) setSelected((s) => new Set([...s].filter((ref) => !targets.some((vm) => vm.ref === ref))));
+    await refreshHost(hostId);
+  }
+
+  /** Those of every connected pool, as in XenCenter. */
+  const folders = foldersOf(Object.values(state.connections));
+  const isIn = (vm: XenVM, folder: string) => folderPath(vm.otherConfig?.folder) === folderPath(folder);
+
+  /** "" takes them out of their folders. */
+  async function moveTo(folder: string) {
+    const targets = chosen.filter((vm) => !isIn(vm, folder));
+    const several = (n: number) => `${n} VM${n === 1 ? "" : "s"}`;
+    setResult(null);
+    setProgress(`Moving ${several(targets.length)}`);
+    let failed: { ref: string; error: string }[] = [];
+    let refused: string | null = null;
+    try {
+      const res = await fetch("/api/xen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "vm_set_folder",
+          host: conn.connectedVia || conn.host.address,
+          port: conn.host.port,
+          useSsl: conn.host.useSsl,
+          sessionRef: conn.session?.sessionRef,
+          vmRefs: targets.map((vm) => vm.ref),
+          folder,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) failed = json.failed ?? [];
+      else refused = json.error ?? `HTTP ${res.status}`;
+    } catch {
+      refused = "no response";
+    }
+    setProgress(null);
+    if (refused) setResult(`The VMs could not be moved: ${refused}`);
+    else {
+      const names = new Map(targets.map((vm) => [vm.ref, vm.nameLabel]));
+      setResult(
+        `${several(targets.length - failed.length)} ${folder ? `moved to ${folder}` : "removed from their folder"}.` +
+          (failed.length ? ` Failed: ${failed.map((f) => `${names.get(f.ref)} (${f.error})`).join(", ")}.` : ""),
+      );
+      const still = new Set(failed.map((f) => f.ref));
+      setSelected((s) => new Set([...s].filter((ref) => !names.has(ref) || still.has(ref))));
+    }
     await refreshHost(hostId);
   }
 
@@ -408,7 +459,7 @@ export function VmTable({
           {progress ? (
             <span className="flex items-center gap-2">
               <Loader2 className="h-4 w-4 animate-spin" />
-              {ACTIONS[progress.action].doing} {progress.done} of {progress.total}
+              {progress}
             </span>
           ) : chosen.length > 0 ? (
             <>
@@ -418,6 +469,32 @@ export function VmTable({
                   <span className="mr-1.5">{ACTIONS[a].icon}</span> {ACTIONS[a].label} ({fitting(a).length})
                 </Button>
               ))}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" variant="outline">
+                    <Folder className="mr-1.5 h-3.5 w-3.5" /> Move to Folder
+                    <ChevronDown className="ml-1 h-3.5 w-3.5 opacity-50" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {chosen.some((vm) => !isIn(vm, "")) && (
+                    <>
+                      <DropdownMenuItem onSelect={() => void moveTo("")}>
+                        <FolderOpen className="h-4 w-4" />
+                        Remove from Folder
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                    </>
+                  )}
+                  {folders.map((f) => (
+                    <DropdownMenuItem key={f} disabled={chosen.every((vm) => isIn(vm, f))} onSelect={() => void moveTo(f)}>
+                      <Folder className="h-4 w-4" />
+                      {f}
+                    </DropdownMenuItem>
+                  ))}
+                  {folders.length === 0 && <DropdownMenuItem disabled>No folders yet. Right-click the pool to create one.</DropdownMenuItem>}
+                </DropdownMenuContent>
+              </DropdownMenu>
               <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
                 Clear
               </Button>

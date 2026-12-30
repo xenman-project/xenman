@@ -6,8 +6,12 @@ section of the version it leads to.
 
 ## [1.0.10] - Unreleased
 
+### New
+- **Rename folders** – right-click a folder in the Folder View. Everything in it moves along, also networks and storage put there in XenCenter, and in every connected pool that has the folder.
+- **Move several VMs to a folder** – select them in the VM list and choose "Move to Folder". It offers the folders of all connected pools, as XenCenter does.
+
 ### Fixed
-- **Folders** – folders created in XenMan appear in XenCenter as well, and creating one no longer hides empty folders made in XenCenter. A new folder shows at once, and "Move to Folder" offers empty folders too.
+- **Folders** – folders created in XenMan appear in XenCenter as well, and creating one no longer hides empty folders made in XenCenter. A new folder shows at once, and "Move to Folder" offers empty folders too. A folder stays when its last VM leaves.
 
 ## [1.0.9] - 2026-12-30
 

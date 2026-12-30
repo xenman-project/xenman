@@ -43,6 +43,7 @@ import {
   FolderOpen,
   FolderX,
   FolderPlus,
+  Pencil,
   Upload,
   PowerOff,
   Bell,
@@ -130,7 +131,7 @@ import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { useTheme } from "@/context/theme-context";
 import { VmPowerState, XenVM, XenHostRecord } from "@/lib/types";
-import { folderChoices } from "@/lib/folders";
+import { foldersOf } from "@/lib/folders";
 import { VmSettingsDialog } from "@/components/vm-settings-dialog";
 import { CreateVmDialog } from "@/components/create-vm-dialog";
 import { ImportVmDialog } from "@/components/vm/import-vm-dialog";
@@ -962,7 +963,7 @@ function FolderTreeNode({
   node, depth, expandedFolders, toggleFolder,
   hostId, selectedVmRef, selectHost, selectVm, navigateHome,
   vmPowerAction, vmStartOn, conn, hostRecords, vmMigrate, refreshHost,
-  draggingVm, onFolderDrop, onVmDragStart, onVmDragEnd, availableFolders, onDeleteFolder,
+  draggingVm, onFolderDrop, onVmDragStart, onVmDragEnd, availableFolders, onDeleteFolder, onRenameFolder,
 }: {
   node: FolderNode;
   depth: number;
@@ -985,6 +986,7 @@ function FolderTreeNode({
   onVmDragEnd?: () => void;
   availableFolders?: string[];
   onDeleteFolder?: (path: string) => void;
+  onRenameFolder?: (path: string) => void;
 }) {
   const isOpen = expandedFolders.has(node.path);
   const sortedChildren = [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -1028,17 +1030,12 @@ function FolderTreeNode({
 
   return (
     <>
-      {isEmpty && onDeleteFolder ? (
-        <ContextMenu>
-          <ContextMenuTrigger asChild>{folderButton}</ContextMenuTrigger>
-          <ContextMenuContent>
-            <ContextMenuItem onClick={() => onDeleteFolder(node.path)}>
-              <FolderX className="h-4 w-4" />
-              Delete Folder
-            </ContextMenuItem>
-          </ContextMenuContent>
-        </ContextMenu>
-      ) : folderButton}
+      <FolderMenu
+        onRename={onRenameFolder && (() => onRenameFolder(node.path))}
+        onDelete={isEmpty && onDeleteFolder ? () => onDeleteFolder(node.path) : undefined}
+      >
+        {folderButton}
+      </FolderMenu>
       {isOpen && (
         <>
           {sortedChildren.map((child) => (
@@ -1065,6 +1062,7 @@ function FolderTreeNode({
               onVmDragEnd={onVmDragEnd}
               availableFolders={availableFolders}
               onDeleteFolder={onDeleteFolder}
+              onRenameFolder={onRenameFolder}
             />
           ))}
           {sortVms(node.vms).map((vm) => (
@@ -1145,7 +1143,7 @@ function UnifiedFolderTreeNode({
   node, depth, expandedFolders, toggleFolder,
   selectedVmRef, selectHost, selectVm, navigateHome,
   vmPowerAction, vmStartOn, vmMigrate, refreshHost,
-  draggingVm, onFolderDrop, onVmDragStart, onVmDragEnd, availableFolders, onDeleteFolder,
+  draggingVm, onFolderDrop, onVmDragStart, onVmDragEnd, availableFolders, onDeleteFolder, onRenameFolder,
 }: {
   node: UnifiedFolderNode;
   depth: number;
@@ -1165,6 +1163,7 @@ function UnifiedFolderTreeNode({
   onVmDragEnd?: () => void;
   availableFolders?: string[];
   onDeleteFolder?: (path: string) => void;
+  onRenameFolder?: (path: string) => void;
 }) {
   const isOpen = expandedFolders.has(node.path);
   const sortedChildren = [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -1208,17 +1207,12 @@ function UnifiedFolderTreeNode({
 
   return (
     <>
-      {isEmpty && onDeleteFolder ? (
-        <ContextMenu>
-          <ContextMenuTrigger asChild>{folderButton}</ContextMenuTrigger>
-          <ContextMenuContent>
-            <ContextMenuItem onClick={() => onDeleteFolder(node.path)}>
-              <FolderX className="h-4 w-4" />
-              Delete Folder
-            </ContextMenuItem>
-          </ContextMenuContent>
-        </ContextMenu>
-      ) : folderButton}
+      <FolderMenu
+        onRename={onRenameFolder && (() => onRenameFolder(node.path))}
+        onDelete={isEmpty && onDeleteFolder ? () => onDeleteFolder(node.path) : undefined}
+      >
+        {folderButton}
+      </FolderMenu>
       {isOpen && (
         <>
           {sortedChildren.map((child) => (
@@ -1242,6 +1236,7 @@ function UnifiedFolderTreeNode({
               onVmDragEnd={onVmDragEnd}
               availableFolders={availableFolders}
               onDeleteFolder={onDeleteFolder}
+              onRenameFolder={onRenameFolder}
             />
           ))}
           {sortEnrichedVms(node.vms).map(({ vm, hostId, conn, hostRecords }) => (
@@ -1255,32 +1250,74 @@ function UnifiedFolderTreeNode({
   );
 }
 
-function NewFolderDialog({ open, onOpenChange, onConfirm }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onConfirm: (name: string) => void;
+/** The right-click menu of a folder; without anything to offer (a viewer), just the folder. */
+function FolderMenu({ onRename, onDelete, children }: {
+  onRename?: () => void;
+  onDelete?: () => void;
+  children: React.ReactElement;
 }) {
-  const [name, setName] = useState("");
-  const invalid = !name.trim() || name.includes("/") || name.includes(";");
+  if (!onRename && !onDelete) return children;
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <ContextMenuContent>
+        {onRename && (
+          <ContextMenuItem onClick={onRename}>
+            <Pencil className="h-4 w-4" />
+            Rename Folder
+          </ContextMenuItem>
+        )}
+        {onDelete && (
+          <ContextMenuItem onClick={onDelete}>
+            <FolderX className="h-4 w-4" />
+            Delete Folder
+          </ContextMenuItem>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
+/** Asks for a folder's name. onConfirm returns what went wrong, else the dialog is done. */
+function FolderNameDialog({ title, description, action, current = "", onClose, onConfirm }: {
+  title: string;
+  description: string;
+  action: string;
+  current?: string;
+  onClose: () => void;
+  onConfirm: (name: string) => Promise<string | null>;
+}) {
+  const [name, setName] = useState(current);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const invalid = !name.trim() || name.trim() === current || name.includes("/") || name.includes(";");
+  const confirm = async () => {
+    if (invalid || busy) return;
+    setBusy(true);
+    setError(null);
+    const failed = await onConfirm(name.trim());
+    setBusy(false);
+    if (failed) setError(failed);
+    else onClose();
+  };
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>New Folder</DialogTitle>
-          <DialogDescription>Enter a name for the new folder.</DialogDescription>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <Input
           placeholder="Folder name"
           value={name}
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !invalid) { onConfirm(name.trim()); setName(""); }
-          }}
+          onChange={(e) => { setName(e.target.value); setError(null); }}
+          onKeyDown={(e) => { if (e.key === "Enter") void confirm(); }}
           autoFocus
         />
+        {error && <p className="text-sm text-red-600">{error}</p>}
         <DialogFooter>
-          <Button variant="outline" onClick={() => { onOpenChange(false); setName(""); }}>Cancel</Button>
-          <Button disabled={invalid} onClick={() => { onConfirm(name.trim()); setName(""); }}>Create</Button>
+          <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={invalid || busy} onClick={() => void confirm()}>{action}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -1363,6 +1400,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
   const [importPoolId, setImportPoolId] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ hostId: string; ref: string; name: string; poolName: string } | null>(null);
   const [newFolderPoolId, setNewFolderPoolId] = useState<string | null>(null);
+  const [renamingFolder, setRenamingFolder] = useState<{ path: string; hostIds: string[] } | null>(null);
   const [draggingVm, setDraggingVm] = useState<DraggingVm | null>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const isDragging = useRef(false);
@@ -1459,6 +1497,44 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
     });
     refreshHost(hostId);
   }, [refreshHost]);
+
+  /** A VM can go to any pool's folder, as in XenCenter: it stays in its pool and gets the path. */
+  const availableFolders = foldersOf(state.hosts.map((h) => state.connections[h.id]));
+
+  /** The connected pools a folder is in: it is renamed in all of them, as in XenCenter. */
+  const poolsWithFolder = (path: string) => state.hosts.filter((h) => foldersOf([state.connections[h.id]]).includes(path)).map((h) => h.id);
+
+  /** Renames a folder in these pools. What went wrong, or null. */
+  const handleRenameFolder = async (path: string, hostIds: string[], name: string): Promise<string | null> => {
+    const to = [...path.split("/").slice(0, -1), name].join("/");
+    // Each pool checks for itself. One that refuses must not leave the others renamed.
+    if (availableFolders.includes(to)) return "A folder with this name already exists";
+    const errors: string[] = [];
+    for (const hostId of hostIds) {
+      const conn = state.connections[hostId];
+      if (conn?.status !== "connected" || !conn.session) continue;
+      let error: string | null = null;
+      try {
+        const res = await fetch("/api/xen", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "pool_rename_folder",
+            host: conn.connectedVia || conn.host.address, port: conn.host.port,
+            useSsl: conn.host.useSsl, sessionRef: conn.session.sessionRef,
+            folder: path, name,
+          }),
+        });
+        if (!res.ok) error = ((await res.json().catch(() => ({}))) as { error?: string }).error || `HTTP ${res.status}`;
+      } catch (err) {
+        error = err instanceof Error ? err.message : "Rename failed";
+      }
+      if (error) errors.push(hostIds.length > 1 ? `${Object.values(conn.pools)[0]?.nameLabel || conn.host.address}: ${error}` : error);
+    }
+    // Open folders stay open under their new path.
+    setExpandedFolders((prev) => new Set([...prev, ...[...prev].filter((p) => p === path || p.startsWith(`${path}/`)).map((p) => to + p.slice(path.length))]));
+    await Promise.all(hostIds.map((id) => refreshHost(id)));
+    return errors.length ? errors.join(" ") : null;
+  };
 
   // Auto-fit sidebar width to content
   const contentSignatureRef = useRef("");
@@ -1756,24 +1832,11 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
                 if (c?.status !== "connected") return [];
                 return Object.values(c.pools)[0]?.emptyFolders ?? [];
               });
-              // Map from empty-folder path → the pool that owns it (first match wins)
-              const emptyFolderToPool = new Map<string, { hostId: string; poolRef: string; conn: typeof state.connections[string] }>();
-              for (const h of state.hosts) {
-                const c = state.connections[h.id];
-                if (c?.status !== "connected") continue;
-                const pool = Object.values(c.pools)[0];
-                if (!pool) continue;
-                for (const folder of pool.emptyFolders) {
-                  if (!emptyFolderToPool.has(folder))
-                    emptyFolderToPool.set(folder, { hostId: h.id, poolRef: pool.ref, conn: c });
-                }
-              }
               if (allEnrichedVms.length === 0 && allEmptyFolders.length === 0) {
                 return <div className="px-2 py-2 text-xs text-zinc-400">{filterQuery ? "No VMs match filter" : "No VMs found"}</div>;
               }
               const { root, unfoldered } = buildUnifiedFolderTree(allEnrichedVms, allEmptyFolders);
               const sortedFolders = [...root.children.values()].sort((a, b) => a.name.localeCompare(b.name));
-              const availableFolders = folderChoices([...allEnrichedVms.map((e) => e.vm.otherConfig?.folder), ...allEmptyFolders]);
               return (
                 <>
                   {sortedFolders.map((folder) => (
@@ -1796,10 +1859,15 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
                       onVmDragStart={handleVmDragStart}
                       onVmDragEnd={handleVmDragEnd}
                       availableFolders={availableFolders}
-                      onDeleteFolder={(path) => {
-                        const info = emptyFolderToPool.get(path);
-                        if (info) handleDeleteFolder(info.hostId, info.poolRef, info.conn, path);
+                      onDeleteFolder={isViewer ? undefined : (path) => {
+                        // Empty in every pool that lists it, so it goes from all of them.
+                        for (const h of state.hosts) {
+                          const c = state.connections[h.id];
+                          const pool = c?.status === "connected" ? Object.values(c.pools)[0] : undefined;
+                          if (pool?.emptyFolders.includes(path)) void handleDeleteFolder(h.id, pool.ref, c, path);
+                        }
                       }}
+                      onRenameFolder={isViewer ? undefined : (path) => setRenamingFolder({ path, hostIds: poolsWithFolder(path) })}
                     />
                   ))}
                   {sortEnrichedVms(unfoldered).map(({ vm, hostId, conn, hostRecords }) => (
@@ -1829,7 +1897,6 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
               const poolRef = pools.length > 0 ? pools[0].ref : "";
               const emptyFolders = pools.length > 0 ? pools[0].emptyFolders : [];
               const allVms = isConnected ? Object.values(conn.vms) : [];
-              const availableFolders = folderChoices([...allVms.map((vm) => vm.otherConfig?.folder), ...emptyFolders]);
               const xenHosts = isConnected
                 ? Object.values(conn.hostRecords)
                 : [];
@@ -2049,7 +2116,8 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
                                       onVmDragStart={handleVmDragStart}
                                       onVmDragEnd={handleVmDragEnd}
                                       availableFolders={availableFolders}
-                                      onDeleteFolder={(path) => handleDeleteFolder(host.id, poolRef, conn, path)}
+                                      onDeleteFolder={isViewer ? undefined : (path) => handleDeleteFolder(host.id, poolRef, conn, path)}
+                                      onRenameFolder={isViewer ? undefined : (path) => setRenamingFolder({ path, hostIds: poolsWithFolder(path) })}
                                     />
                                   ))}
                                   {sortVms(unfoldered).map((vm) => (
@@ -2225,16 +2293,30 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
         const pool = Object.values(conn.pools)[0];
         if (!pool) return null;
         return (
-          <NewFolderDialog
-            open={true}
-            onOpenChange={(o) => { if (!o) setNewFolderPoolId(null); }}
+          <FolderNameDialog
+            title="New Folder"
+            description="Enter a name for the new folder."
+            action="Create"
+            onClose={() => setNewFolderPoolId(null)}
             onConfirm={async (name) => {
               await handleCreateFolder(newFolderPoolId, pool.ref, conn, name);
-              setNewFolderPoolId(null);
+              return null;
             }}
           />
         );
       })()}
+
+      {/* Rename Folder */}
+      {renamingFolder && (
+        <FolderNameDialog
+          title="Rename Folder"
+          description={`Enter a new name for "${renamingFolder.path.split("/").pop()}". Everything in the folder stays in it.`}
+          action="Rename"
+          current={renamingFolder.path.split("/").pop()}
+          onClose={() => setRenamingFolder(null)}
+          onConfirm={(name) => handleRenameFolder(renamingFolder.path, renamingFolder.hostIds, name)}
+        />
+      )}
     </aside>
   );
 }

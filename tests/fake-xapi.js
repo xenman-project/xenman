@@ -1793,6 +1793,50 @@ function perfmonModel(method, p) {
   return undefined;
 }
 
+// folder-model: objects of every class in folders, as XenCenter's "Objects by
+// Folder" shows them. web-01 is in /Live, "old" below it, and so on; the
+// records are the usual ones with other_config added. folder-add-fails: the
+// network takes no folder. folder-gone: the disk is deleted meanwhile.
+// folder-vm-fails: the VM "old" stays where it is.
+let inFolderModel = false;
+function folderModel(method, p) {
+  st.fo ??= { oc: {
+    "OpaqueRef:vm-1": { folder: "/Live" }, "OpaqueRef:vm-3": { folder: "/Live/Databases" },
+    "OpaqueRef:fo-snap": { folder: "/Live" }, "OpaqueRef:fo-tmpl": { folder: "/Live" }, "OpaqueRef:fo-old": { folder: "Live/Old" }, "OpaqueRef:fo-other": { folder: "/Lively" },
+    [H2]: { folder: "/Live" }, "OpaqueRef:fo-net": { folder: "/Live" }, "OpaqueRef:fo-sr": { folder: "/Live/Storage" }, "OpaqueRef:fo-vdi": { folder: "/Live/Storage" },
+  } };
+  const rec = (name_label, extra = {}) => ({ uuid: name_label, name_label, name_description: "", tags: [], allowed_operations: [], current_operations: {}, ...extra });
+  const vm = (name, extra) => rec(name, { power_state: "Halted", is_a_template: false, is_a_snapshot: false, is_control_domain: false, VBDs: [], VIFs: [], VCPUs_max: "1", VCPUs_at_startup: "1", ...extra });
+  const own = {
+    VM: { "OpaqueRef:fo-snap": vm("snap", { is_a_snapshot: true, is_a_template: true }), "OpaqueRef:fo-tmpl": vm("tmpl", { is_a_template: true }), "OpaqueRef:fo-old": vm("old", { is_a_template: true }), "OpaqueRef:fo-other": vm("other", { is_a_template: true }) },
+    network: { "OpaqueRef:fo-net": rec("Lab", { PIFs: [], VIFs: [], bridge: "xapi9", MTU: "1500" }) },
+    SR: { "OpaqueRef:fo-sr": rec("Archive", { type: "nfs", content_type: "", physical_size: "0", physical_utilisation: "0", virtual_allocation: "0", PBDs: [], VDIs: [], shared: true }) },
+    VDI: { "OpaqueRef:fo-vdi": rec("backup", { SR: "OpaqueRef:fo-sr", virtual_size: "0" }) },
+  };
+  let m = /^(VM|host|network|SR|VDI)\.get_all_records$/.exec(method);
+  if (m) {
+    let base = {};
+    inFolderModel = true;
+    try { base = rpc(method, p) || {}; } catch { base = {}; } finally { inFolderModel = false; }
+    const all = { ...base, ...(own[m[1]] ?? {}) };
+    return Object.fromEntries(Object.entries(all).map(([r, x]) => [r, st.fo.oc[r] ? { ...x, other_config: { ...(x.other_config || {}), ...st.fo.oc[r] } } : x]));
+  }
+  m = /^(VM|host|network|SR|VDI)\.(add_to|remove_from)_other_config$/.exec(method);
+  if (!m || p[2] !== "folder") return undefined;
+  const oc = (st.fo.oc[p[1]] ??= {});
+  if (m[2] === "remove_from") {
+    if (p[1] === "OpaqueRef:vm-3" && flag("folder-vm-fails")) fail("INTERNAL_ERROR", "folder-vm-fails");
+    if (m[1] === "VDI" && flag("folder-gone")) fail("HANDLE_INVALID", "VDI", p[1]);
+    delete oc.folder;
+    return "";
+  }
+  if (m[1] === "network" && flag("folder-add-fails") && p[3].startsWith("/Renamed")) fail("INTERNAL_ERROR", "folder-add-fails");
+  if ("folder" in oc) fail("MAP_DUPLICATE_KEY", m[1], "other_config", p[1], "folder");
+  oc.folder = p[3];
+  log(`folder ${m[1]} ${p[1].slice(10)} ${p[3]}`);
+  return "";
+}
+
 function rpc(method, p) {
   currentMethod = method;
   const m = mode();
@@ -1838,6 +1882,10 @@ function rpc(method, p) {
   }
   {
     const r = membership(method, p);
+    if (r !== undefined) return r;
+  }
+  if (flag("folder-model") && !inFolderModel) {
+    const r = folderModel(method, p);
     if (r !== undefined) return r;
   }
   if (flag("pvs-model") && !inPvs) {

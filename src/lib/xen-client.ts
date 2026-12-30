@@ -562,29 +562,6 @@ export async function poolSetNameLabel(
   await xenApiCall(host, port, useSsl, "pool.set_name_label", [sessionRef, poolRef, name]);
 }
 
-export async function poolAddToOtherConfig(
-  host: string,
-  port: number,
-  useSsl: boolean,
-  sessionRef: string,
-  poolRef: string,
-  key: string,
-  value: string,
-): Promise<void> {
-  await xenApiCall(host, port, useSsl, "pool.add_to_other_config", [sessionRef, poolRef, key, value]);
-}
-
-export async function poolRemoveFromOtherConfig(
-  host: string,
-  port: number,
-  useSsl: boolean,
-  sessionRef: string,
-  poolRef: string,
-  key: string,
-): Promise<void> {
-  await xenApiCall(host, port, useSsl, "pool.remove_from_other_config", [sessionRef, poolRef, key]);
-}
-
 // ── Workload Balancing ──
 //
 // The pool talks to the WLB server itself; XenMan only asks the pool. The
