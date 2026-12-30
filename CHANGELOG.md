@@ -4,6 +4,11 @@ All notable changes to XenMan. Each release on GitHub takes its notes from the
 section of its version here; a release candidate (`v1.2.3-rc.1`) from the
 section of the version it leads to.
 
+## [1.0.10] - Unreleased
+
+### Fixed
+- **Folders** – folders created in XenMan appear in XenCenter as well, and creating one no longer hides empty folders made in XenCenter. A new folder shows at once, and "Move to Folder" offers empty folders too.
+
 ## [1.0.9] - 2026-12-30
 
 The last XenMan release of 2026 brings online updates for the appliance, a new VM list, moving virtual disks between storage repositories and a refined look. It also closes several security gaps, so updating is recommended.

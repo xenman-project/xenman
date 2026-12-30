@@ -130,6 +130,9 @@ M=$(mark)
 check "  unchanged values: nothing written" "200 " "$(upd "$NREF" '"name":"Storage 100b","description":"NFS","auto":false,"folder":"/Storage","tags":["nfs","lab"]') $(names $M)"
 check "  a folder taken away, a tag less" "200 network.remove_from_other_config network.remove_tags" "$(upd "$NREF" '"folder":"","tags":["nfs"]') $(names $M)"
 check "  audited with the changes (both requests carried them)" 2 "$(grep '"action":"network_update"' $DATA/audit.jsonl | grep -c 'changes: name=Storage 100b, description=NFS, auto=false, folder=/Storage, tags=nfs|lab')"
+check "  a folder typed without the / before: written as XenCenter writes it" "200 /Lab/NFS" \
+  "$(upd "$NREF" '"folder":"Lab/NFS"') $(x host_networking "$H1" >/dev/null; row 'Storage 100b' 'r.folder')"
+upd "$NREF" '"folder":""' >/dev/null
 
 echo "=== Properties: Network Settings ==="
 M=$(mark)

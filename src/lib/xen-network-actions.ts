@@ -6,6 +6,7 @@
 // first, so a refused request writes nothing. Where XenMan refuses more than
 // XenCenter does, the comment says so.
 
+import { folderPath } from "./folders";
 import { markInternalTask } from "./task-registry";
 
 type Rec = Record<string, unknown>;
@@ -216,7 +217,7 @@ export async function updateNetwork(call: XapiCall, r: NetworkRecords | BondReco
   // General.
   const name = input.name === undefined ? null : text(input.name, "Name", 255, true);
   const description = input.description === undefined ? null : text(input.description, "Description", 1000, false);
-  const folder = input.folder === undefined ? null : text(input.folder, "Folder", 500, false).replace(/\/+/g, "/");
+  const folder = input.folder === undefined ? null : folderPath(text(input.folder, "Folder", 500, false));
   let tags: string[] | null = null;
   if (input.tags !== undefined) {
     if (!Array.isArray(input.tags) || input.tags.length > 50) throw new NetworkRefused("Tags: a list");

@@ -1906,6 +1906,14 @@ function rpc(method, p) {
   switch (method) {
     case "pool.get_all": return [POOL];
     case "pool.get_master": return H1;
+    // other_config, where XenCenter keeps the empty folders (EMPTY_FOLDERS).
+    case "pool.get_other_config": return st.poolOc ?? {};
+    case "pool.add_to_other_config":
+      if (p[2] in (st.poolOc ??= {})) fail("MAP_DUPLICATE_KEY", "pool", "other_config", POOL, p[2]);
+      st.poolOc[p[2]] = p[3]; log(`pool other_config ${p[2]}=${p[3]}`); return "";
+    case "pool.remove_from_other_config":
+      if (st.poolOc) delete st.poolOc[p[2]];
+      log(`pool other_config -${p[2]}`); return "";
     case "pool.get_all_records": {
       const u = updConf(m);
       return { [POOL]: { name_label: "Production", master: H1, ha_enabled: flag("ha"), repositories: m === "norepo" ? [] : [...u.enabled],
@@ -1915,6 +1923,7 @@ function rpc(method, p) {
         // no-sync-schedule: a XenServer before XAPI 23.18, without these fields.
         ...(flag("no-sync-schedule") ? {} : { update_sync_enabled: u.syncEnabled, update_sync_frequency: u.frequency, update_sync_day: u.day }),
         repository_proxy_url: u.proxyUrl, repository_proxy_username: u.proxyUser, repository_proxy_password: u.proxySecret,
+        ...(st.poolOc ? { other_config: st.poolOc } : {}),
         wlb_url: st.wlb.url, wlb_username: st.wlb.username, wlb_enabled: st.wlb.enabled, wlb_verify_cert: st.wlb.verifyCert } };
     }
     // Configure Updates, with XenServer's checks where XenMan relies on them.

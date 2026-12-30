@@ -130,6 +130,7 @@ import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { useTheme } from "@/context/theme-context";
 import { VmPowerState, XenVM, XenHostRecord } from "@/lib/types";
+import { folderChoices } from "@/lib/folders";
 import { VmSettingsDialog } from "@/components/vm-settings-dialog";
 import { CreateVmDialog } from "@/components/create-vm-dialog";
 import { ImportVmDialog } from "@/components/vm/import-vm-dialog";
@@ -186,18 +187,6 @@ function sortVms(list: XenVM[]): XenVM[] {
 
 function normalizeFolder(folder: string): string {
   return folder.trim().replace(/^\/+|\/+$/g, "").replace(/\/+/g, "/");
-}
-
-function getUniqueFolders(vms: XenVM[]): string[] {
-  const folders = new Set<string>();
-  for (const vm of vms) {
-    const f = vm.otherConfig?.folder;
-    if (f) {
-      const n = normalizeFolder(f);
-      if (n) folders.add(n);
-    }
-  }
-  return [...folders].sort();
 }
 
 interface PowerAction {
@@ -449,7 +438,7 @@ function VmButton({
                       <ContextMenuItem
                         key={folder}
                         onClick={() => handleMoveToFolder(folder)}
-                        disabled={vm.otherConfig?.folder === folder}
+                        disabled={normalizeFolder(vm.otherConfig?.folder ?? "") === folder}
                       >
                         <Folder className="h-4 w-4" />
                         {folder}
@@ -1436,26 +1425,26 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
   }, [draggingVm, vmMigrate, state.connections, addTask]);
 
   const handleCreateFolder = useCallback(async (
-    hostId: string, poolRef: string, currentFolders: string[],
+    hostId: string, poolRef: string,
     conn: { host: { address: string; port: number; useSsl: boolean }; session: { sessionRef: string } | null; connectedVia?: string },
     name: string,
   ) => {
     const normalized = normalizeFolder(name);
-    if (!normalized || currentFolders.includes(normalized)) return;
+    if (!normalized) return;
     await fetch("/api/xen", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "pool_set_empty_folders",
         host: conn.connectedVia || conn.host.address, port: conn.host.port,
         useSsl: conn.host.useSsl, sessionRef: conn.session!.sessionRef,
-        poolRef, folders: [...currentFolders, normalized],
+        poolRef, add: normalized,
       }),
     });
     refreshHost(hostId);
   }, [refreshHost]);
 
   const handleDeleteFolder = useCallback(async (
-    hostId: string, poolRef: string, currentFolders: string[],
+    hostId: string, poolRef: string,
     conn: { host: { address: string; port: number; useSsl: boolean }; session: { sessionRef: string } | null; connectedVia?: string },
     path: string,
   ) => {
@@ -1465,7 +1454,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
         action: "pool_set_empty_folders",
         host: conn.connectedVia || conn.host.address, port: conn.host.port,
         useSsl: conn.host.useSsl, sessionRef: conn.session!.sessionRef,
-        poolRef, folders: currentFolders.filter(f => f !== path),
+        poolRef, remove: path,
       }),
     });
     refreshHost(hostId);
@@ -1768,7 +1757,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
                 return Object.values(c.pools)[0]?.emptyFolders ?? [];
               });
               // Map from empty-folder path → the pool that owns it (first match wins)
-              const emptyFolderToPool = new Map<string, { hostId: string; poolRef: string; conn: typeof state.connections[string]; currentFolders: string[] }>();
+              const emptyFolderToPool = new Map<string, { hostId: string; poolRef: string; conn: typeof state.connections[string] }>();
               for (const h of state.hosts) {
                 const c = state.connections[h.id];
                 if (c?.status !== "connected") continue;
@@ -1776,7 +1765,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
                 if (!pool) continue;
                 for (const folder of pool.emptyFolders) {
                   if (!emptyFolderToPool.has(folder))
-                    emptyFolderToPool.set(folder, { hostId: h.id, poolRef: pool.ref, conn: c, currentFolders: pool.emptyFolders });
+                    emptyFolderToPool.set(folder, { hostId: h.id, poolRef: pool.ref, conn: c });
                 }
               }
               if (allEnrichedVms.length === 0 && allEmptyFolders.length === 0) {
@@ -1784,7 +1773,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
               }
               const { root, unfoldered } = buildUnifiedFolderTree(allEnrichedVms, allEmptyFolders);
               const sortedFolders = [...root.children.values()].sort((a, b) => a.name.localeCompare(b.name));
-              const availableFolders = getUniqueFolders(allEnrichedVms.map(e => e.vm));
+              const availableFolders = folderChoices([...allEnrichedVms.map((e) => e.vm.otherConfig?.folder), ...allEmptyFolders]);
               return (
                 <>
                   {sortedFolders.map((folder) => (
@@ -1809,7 +1798,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
                       availableFolders={availableFolders}
                       onDeleteFolder={(path) => {
                         const info = emptyFolderToPool.get(path);
-                        if (info) handleDeleteFolder(info.hostId, info.poolRef, info.currentFolders, info.conn, path);
+                        if (info) handleDeleteFolder(info.hostId, info.poolRef, info.conn, path);
                       }}
                     />
                   ))}
@@ -1840,7 +1829,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
               const poolRef = pools.length > 0 ? pools[0].ref : "";
               const emptyFolders = pools.length > 0 ? pools[0].emptyFolders : [];
               const allVms = isConnected ? Object.values(conn.vms) : [];
-              const availableFolders = getUniqueFolders(allVms);
+              const availableFolders = folderChoices([...allVms.map((vm) => vm.otherConfig?.folder), ...emptyFolders]);
               const xenHosts = isConnected
                 ? Object.values(conn.hostRecords)
                 : [];
@@ -2060,7 +2049,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
                                       onVmDragStart={handleVmDragStart}
                                       onVmDragEnd={handleVmDragEnd}
                                       availableFolders={availableFolders}
-                                      onDeleteFolder={(path) => handleDeleteFolder(host.id, poolRef, emptyFolders, conn, path)}
+                                      onDeleteFolder={(path) => handleDeleteFolder(host.id, poolRef, conn, path)}
                                     />
                                   ))}
                                   {sortVms(unfoldered).map((vm) => (
@@ -2240,7 +2229,7 @@ export function Sidebar({ variant = "docked" }: { variant?: "docked" | "drawer" 
             open={true}
             onOpenChange={(o) => { if (!o) setNewFolderPoolId(null); }}
             onConfirm={async (name) => {
-              await handleCreateFolder(newFolderPoolId, pool.ref, pool.emptyFolders, conn, name);
+              await handleCreateFolder(newFolderPoolId, pool.ref, conn, name);
               setNewFolderPoolId(null);
             }}
           />

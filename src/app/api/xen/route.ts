@@ -176,6 +176,7 @@ import {
   type BondRecords,
 } from "@/lib/xen-network-actions";
 import { mayAccessHost } from "@/lib/pool-access";
+import { EMPTY_FOLDERS, EMPTY_FOLDERS_SEPARATOR, folderPath, parseEmptyFolders } from "@/lib/folders";
 import { buildHostNetworking } from "@/lib/xen-networking";
 import { grantConsole, lookupSession, registerSession, removeSession, xapiRefOf } from "@/lib/xen-sessions";
 import { drainPumps, stopPump, type PumpSpec } from "@/lib/xen-event-pump";
@@ -257,10 +258,8 @@ function parseSingleHost(ref: string, r: Record<string, unknown>): XenHostRecord
 
 function parseSinglePool(ref: string, r: Record<string, unknown>): XenPoolRecord {
   const oc = (r.other_config as Record<string, string>) ?? {};
-  const emptyFolders = (oc.EMPTY_FOLDERS ?? "")
-    .split(";")
-    .map((p: string) => p.trim().replace(/^\/+|\/+$/g, "").replace(/\/+/g, "/"))
-    .filter(Boolean);
+  // The sidebar's tree names its folders without the "/" in front.
+  const emptyFolders = parseEmptyFolders(oc[EMPTY_FOLDERS]).map((p) => p.slice(1));
   return {
     uuid: r.uuid as string,
     ref,
@@ -1272,13 +1271,15 @@ async function dispatch(request: NextRequest) {
         // meant two extra XAPI round trips plus a few hundred KB of alerts per
         // VM start. `connect` seeds them, alerts_fetch and event_poll keep them
         // current, and both of those also feed the store — so nothing is lost.
-        const [vmRaw, hostRaw, srRaw, netRaw, pifRaw, vmMetricsRaw] = await Promise.all([
+        const [vmRaw, hostRaw, srRaw, netRaw, pifRaw, vmMetricsRaw, poolRaw] = await Promise.all([
           getAllVmRecords(host, port, useSsl, sessionRef),
           getAllHostRecords(host, port, useSsl, sessionRef),
           getAllSRRecords(host, port, useSsl, sessionRef),
           getAllNetworkRecords(host, port, useSsl, sessionRef),
           getAllPIFRecords(host, port, useSsl, sessionRef),
           getAllVmMetrics(host, port, useSsl, sessionRef),
+          // One record: it holds the empty folders, so a new one shows at once.
+          getAllPoolRecords(host, port, useSsl, sessionRef),
         ]);
 
         const vms = parseVmRecords(vmRaw, vmMetricsRaw).filter(
@@ -1288,6 +1289,7 @@ async function dispatch(request: NextRequest) {
         const srs = parseSRRecords(srRaw).filter((sr) => sr.physicalSize > 0);
         const networks = parseNetworkRecords(netRaw);
         const pifs = parsePIFRecords(pifRaw);
+        const pools = parsePoolRecords(poolRaw);
 
         const hostsWithMetrics = await Promise.all(
           hosts.map(async (h) => {
@@ -1315,7 +1317,7 @@ async function dispatch(request: NextRequest) {
         rememberRefNames(srs);
         rememberRefNames(networks);
 
-        return NextResponse.json({ vms, hosts: hostsWithMetrics, srs, networks, pifs });
+        return NextResponse.json({ vms, hosts: hostsWithMetrics, srs, networks, pifs, pools });
       }
 
       case "vm_power": {
@@ -1416,7 +1418,7 @@ async function dispatch(request: NextRequest) {
       }
 
       case "vm_set_folder": {
-        const folder = body.folder as string | null;
+        const folder = folderPath(body.folder);
         try { await vmRemoveFromOtherConfig(host, port, useSsl, sessionRef, vmRef, "folder"); } catch { /* key may not exist */ }
         if (folder) {
           await vmAddToOtherConfig(host, port, useSsl, sessionRef, vmRef, "folder", folder);
@@ -1425,14 +1427,21 @@ async function dispatch(request: NextRequest) {
       }
 
       case "pool_set_empty_folders": {
-        const { poolRef, folders } = body as { poolRef: string; folders: string[] };
-        const normalized = (folders ?? [])
-          .map((f: string) => String(f).trim().replace(/^\/+|\/+$/g, "").replace(/\/+/g, "/"))
-          .filter(Boolean);
-        try { await poolRemoveFromOtherConfig(host, port, useSsl, sessionRef, poolRef, "EMPTY_FOLDERS"); } catch { /* ok */ }
-        if (normalized.length > 0) {
-          await poolAddToOtherConfig(host, port, useSsl, sessionRef, poolRef, "EMPTY_FOLDERS", normalized.join(";"));
+        // One folder added or removed, on the list as the pool has it now: the
+        // browser's may be older than what XenCenter wrote since.
+        const { poolRef } = body as { poolRef: string };
+        const add = folderPath(body.add);
+        const remove = folderPath(body.remove);
+        if ((!add && !remove) || add.includes(EMPTY_FOLDERS_SEPARATOR)) {
+          return NextResponse.json({ error: "Not a folder name" }, { status: 400 });
         }
+        const oc = await xenApiCall<Record<string, string>>(host, port, useSsl, "pool.get_other_config", [sessionRef, poolRef]);
+        const next = parseEmptyFolders(oc[EMPTY_FOLDERS]).filter((p) => p !== remove);
+        if (add && !next.includes(add)) next.push(add);
+        const value = next.join(EMPTY_FOLDERS_SEPARATOR);
+        if (value === (oc[EMPTY_FOLDERS] ?? "")) return NextResponse.json({ success: true });
+        if (oc[EMPTY_FOLDERS] !== undefined) await poolRemoveFromOtherConfig(host, port, useSsl, sessionRef, poolRef, EMPTY_FOLDERS);
+        if (value) await poolAddToOtherConfig(host, port, useSsl, sessionRef, poolRef, EMPTY_FOLDERS, value);
         return NextResponse.json({ success: true });
       }
 

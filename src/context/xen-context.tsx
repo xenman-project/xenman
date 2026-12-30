@@ -65,6 +65,7 @@ type Action =
   | {
       type: "REFRESH_DATA";
       hostId: string;
+      pools: XenPoolRecord[];
       vms: XenVM[];
       hosts: XenHostRecord[];
       srs: XenSRRecord[];
@@ -300,12 +301,17 @@ function reducer(state: AppState, action: Action): AppState {
       action.pifs.forEach((p) => {
         pifs[p.ref] = p;
       });
+      const pools: Record<string, XenPoolRecord> = {};
+      action.pools.forEach((p) => {
+        pools[p.ref] = p;
+      });
       return {
         ...state,
         connections: {
           ...state.connections,
           [action.hostId]: {
             ...conn,
+            pools,
             hostRecords,
             vms,
             srs,
@@ -773,6 +779,7 @@ export function XenProvider({ children }: { children: React.ReactNode }) {
         dispatch({
           type: "REFRESH_DATA",
           hostId,
+          pools: data.pools,
           vms: data.vms,
           hosts: data.hosts,
           srs: data.srs,

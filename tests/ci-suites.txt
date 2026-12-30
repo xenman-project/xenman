@@ -50,3 +50,4 @@ vm-uptime
 security-units
 console-recovery
 public-requests
+folders
